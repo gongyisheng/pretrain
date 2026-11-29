@@ -23,6 +23,9 @@ model:
   pos_emb_kwargs:
     rope_theta: 10000.0
   dropout_embd: 0.0
+  init_method: lecun
+  init_std: 0.02
+  init_distribution: normal
 data:
   dataset: openwebtext
   tokenizer_path: tokenizers/custom_bpe_50k
@@ -35,13 +38,13 @@ training:
   max_steps: 50000
   mixed_precision: bf16
   grad_clip: 1.0
-  checkpoint_dir: checkpoints/d_model_x_depth/qwen3_152m_a101m_d1024/
+  checkpoint_dir: checkpoints/d_model_x_width/qwen3_152m_a101m_d1024_lr2e-2/
   checkpoint_every: 5000
   eval_every: 100
   eval_steps: 100
 optimizer:
   optimizer_cls: muonadam
-  lr: 5e-4
+  lr: 2e-2
   optimizer_kwargs:
     adam_cls: adamw
     adam_kwargs:
@@ -50,17 +53,18 @@ optimizer:
       - 0.9
       - 0.99
       eps: 1e-8
+    muon_cls: muonh
     muon_kwargs:
-      weight_decay: 0.1
+      weight_decay: 0.0
       momentum: 0.95
       nesterov: true
-      adjust_lr_fn: match_rms_adamw
+      adjust_lr_fn: null
       eps: 1e-8
 scheduler:
   name: cosine
   warmup_steps: 1500
-  min_lr: 5e-5
+  min_lr: 1e-5
 logging:
-  wandb_project: pretrain-d-model-x-depth
-  wandb_run_name: qwen3-152m-a101m-d1024
+  wandb_project: pretrain-d-model-x-width
+  wandb_run_name: qwen3-152m-a101m-d1024-lr2e-2
   log_every: 10
