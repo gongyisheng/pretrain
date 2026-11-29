@@ -4,8 +4,7 @@
 
 MuonH keeps selected hidden weight matrices at their initial Frobenius norms
 and scales updates by those norms. A peak LR in this sweep may yield lower
-validation loss than the fixed MuonW and MuonC references at the same step.
-The 200,000-step comparison uses the same peak LR for all three variants.
+validation loss than the MuonW and MuonC references at the same step.
 
 ## Setup
 
@@ -24,8 +23,11 @@ BPE, a 1% validation split, sequence length 1024, and seed 42.
 | `qwen3_51m_muonh_lr1e-2` | MuonH | 1e-2 | 0 | 0.1 | LeCun normal | 50.93M |
 | `qwen3_51m_muonh_lr2e-2` | MuonH | 2e-2 | 0 | 0.1 | LeCun normal | 50.93M |
 | `qwen3_51m_muonh_lr5e-2` | MuonH | 5e-2 | 0 | 0.1 | LeCun normal | 50.93M |
+| `qwen3_51m_muonc_lr2.5e-3_steps_200k` | MuonC | 2.5e-3 | 0.2 | 0.2 | LeCun normal | 50.93M |
 | `qwen3_51m_muonc_lr5e-3_steps_200k` | MuonC | 5e-3 | 0.2 | 0.2 | LeCun normal | 50.93M |
+| `qwen3_51m_muonw_lr2.5e-3_steps_200k` | MuonW | 2.5e-3 | 0.1 | 0.1 | LeCun normal | 50.93M |
 | `qwen3_51m_muonw_lr5e-3_steps_200k` | MuonW | 5e-3 | 0.1 | 0.1 | LeCun normal | 50.93M |
+| `qwen3_51m_muonh_lr2.5e-3_steps_200k` | MuonH | 2.5e-3 | 0 | 0.1 | LeCun normal | 50.93M |
 | `qwen3_51m_muonh_lr5e-3_steps_200k` | MuonH | 5e-3 | 0 | 0.1 | LeCun normal | 50.93M |
 
 All runs use `muonadam`, with Muon on selected hidden matrices and AdamW on
@@ -53,7 +55,8 @@ CUDA_VISIBLE_DEVICES="$gpu" nohup bash experiments/muonh/run.sh > logs/muonh_exp
 ```
 
 The sweep launcher runs MuonW, MuonC, and the six MuonH rates in ascending order.
-To run the 200,000-step comparison, use the same GPU selection and log directory.
+The 200,000-step launcher runs MuonC, MuonW, and MuonH at `2.5e-3` and `5e-3`
+for each variant.
 
 ```bash
 CUDA_VISIBLE_DEVICES="$gpu" nohup bash experiments/muonh/run_200k.sh > logs/muonh_200k.log 2>&1 &
@@ -74,14 +77,17 @@ Both launchers forward CLI overrides to each run. Checkpoints go to
 | `qwen3_51m_muonh_lr1e-2` | — | — | Pending |
 | `qwen3_51m_muonh_lr2e-2` | — | — | Pending |
 | `qwen3_51m_muonh_lr5e-2` | — | — | Pending |
+| `qwen3_51m_muonc_lr2.5e-3_steps_200k` | — | — | Pending |
 | `qwen3_51m_muonc_lr5e-3_steps_200k` | — | — | Pending |
+| `qwen3_51m_muonw_lr2.5e-3_steps_200k` | — | — | Pending |
 | `qwen3_51m_muonw_lr5e-3_steps_200k` | — | — | Pending |
+| `qwen3_51m_muonh_lr2.5e-3_steps_200k` | — | — | Pending |
 | `qwen3_51m_muonh_lr5e-3_steps_200k` | — | — | Pending |
 
 ## Notes
 
 - Compare validation loss and BPB at equal optimizer steps. All runs use one
-  seed, with MuonW and MuonC at fixed reference rates.
+  seed.
 - All runs use LeCun normal for hidden linears and fixed normal with standard
   deviation `0.02` for tied embeddings.
 - MuonH fixes the selected matrix norms with zero Muon decay. Its AdamW
