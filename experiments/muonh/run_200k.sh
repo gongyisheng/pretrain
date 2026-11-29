@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 
 configs=()
 optimizers=(muonc muonw muonh)
-lrs=(1e-2)
+lrs=(5e-3)
 for optimizer in "${optimizers[@]}"; do
     for lr in "${lrs[@]}"; do
         configs+=("qwen3_51m_${optimizer}_lr${lr}_steps_200k")

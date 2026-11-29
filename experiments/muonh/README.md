@@ -5,6 +5,7 @@
 MuonH keeps selected hidden weight matrices at their initial Frobenius norms
 and scales updates by those norms. A peak LR in this sweep may yield lower
 validation loss than the fixed MuonW and MuonC references at the same step.
+The 200,000-step comparison uses the same peak LR for all three variants.
 
 ## Setup
 
@@ -23,16 +24,22 @@ BPE, a 1% validation split, sequence length 1024, and seed 42.
 | `qwen3_51m_muonh_lr1e-2` | MuonH | 1e-2 | 0 | 0.1 | LeCun normal | 50.93M |
 | `qwen3_51m_muonh_lr2e-2` | MuonH | 2e-2 | 0 | 0.1 | LeCun normal | 50.93M |
 | `qwen3_51m_muonh_lr5e-2` | MuonH | 5e-2 | 0 | 0.1 | LeCun normal | 50.93M |
+| `qwen3_51m_muonc_lr5e-3_steps_200k` | MuonC | 5e-3 | 0.2 | 0.2 | LeCun normal | 50.93M |
+| `qwen3_51m_muonw_lr5e-3_steps_200k` | MuonW | 5e-3 | 0.1 | 0.1 | LeCun normal | 50.93M |
+| `qwen3_51m_muonh_lr5e-3_steps_200k` | MuonH | 5e-3 | 0 | 0.1 | LeCun normal | 50.93M |
 
 All runs use `muonadam`, with Muon on selected hidden matrices and AdamW on
 the remaining parameters. Muon uses momentum `0.99` and Nesterov updates.
 AdamW uses betas `(0.9, 0.99)`. Both use epsilon `1e-8`.
 
-The cosine schedule warms up for 1,500 steps and decays to `1e-5`. Runs use
-CUDA, bf16, whole-model compilation, gradient clipping at 1.0, and 50,000
-optimizer steps at batch size 16 with 16 accumulation steps. Checkpoints save
-every 5,000 steps, evaluation runs every 100 steps for 100 batches, and metrics
-log every 10 steps.
+All runs use CUDA, bf16, whole-model compilation, gradient clipping at 1.0,
+batch size 16 with 16 accumulation steps, and cosine decay to `1e-5`.
+Evaluation runs every 100 steps for 100 batches.
+
+The 50,000-step sweep warms up for 1,500 steps, saves checkpoints every
+5,000 steps, and logs metrics every 10 steps. The 200,000-step comparison
+warms up for 6,000 steps, saves checkpoints every 20,000 steps, and logs
+metrics every 50 steps.
 
 ## Run
 
@@ -45,8 +52,14 @@ mkdir -p logs
 CUDA_VISIBLE_DEVICES="$gpu" nohup bash experiments/muonh/run.sh > logs/muonh_experiment.log 2>&1 &
 ```
 
-The launcher runs MuonW, MuonC, and the six MuonH rates in ascending order.
-It forwards CLI overrides to each run. Checkpoints go to
+The sweep launcher runs MuonW, MuonC, and the six MuonH rates in ascending order.
+To run the 200,000-step comparison, use the same GPU selection and log directory.
+
+```bash
+CUDA_VISIBLE_DEVICES="$gpu" nohup bash experiments/muonh/run_200k.sh > logs/muonh_200k.log 2>&1 &
+```
+
+Both launchers forward CLI overrides to each run. Checkpoints go to
 `checkpoints/muonh/<config>/`, and W&B runs appear in `pretrain-muonh`.
 
 ## Results
@@ -61,6 +74,9 @@ It forwards CLI overrides to each run. Checkpoints go to
 | `qwen3_51m_muonh_lr1e-2` | — | — | Pending |
 | `qwen3_51m_muonh_lr2e-2` | — | — | Pending |
 | `qwen3_51m_muonh_lr5e-2` | — | — | Pending |
+| `qwen3_51m_muonc_lr5e-3_steps_200k` | — | — | Pending |
+| `qwen3_51m_muonw_lr5e-3_steps_200k` | — | — | Pending |
+| `qwen3_51m_muonh_lr5e-3_steps_200k` | — | — | Pending |
 
 ## Notes
 

@@ -42,26 +42,26 @@ training:
   mixed_precision: bf16
   enable_torch_compile: true
   grad_clip: 1.0
-  checkpoint_dir: checkpoints/muonh/qwen3_51m_muonc_lr1e-2_steps_200k/
+  checkpoint_dir: checkpoints/muonh/qwen3_51m_muonh_lr5e-3_steps_200k/
   checkpoint_every: 20000
   eval_every: 100
   eval_steps: 100
 
 optimizer:
   optimizer_cls: muonadam
-  lr: 1e-2
+  lr: 5e-3
   lr_mult: {}
   optimizer_kwargs:
-    muon_cls: muonc
+    muon_cls: muonh
     muon_kwargs:
-      weight_decay: 0.2
+      weight_decay: 0.0
       momentum: 0.99
       nesterov: true
-      adjust_lr_fn: match_rms_adamw
+      adjust_lr_fn: null
       eps: 1e-8
     adam_cls: adamw
     adam_kwargs:
-      weight_decay: 0.2
+      weight_decay: 0.1
       betas:
       - 0.9
       - 0.99
@@ -74,5 +74,5 @@ scheduler:
 
 logging:
   wandb_project: pretrain-muonh
-  wandb_run_name: qwen3-51m-muonc-lr1e-2-steps-200k
+  wandb_run_name: qwen3-51m-muonh-lr5e-3-steps-200k
   log_every: 50
