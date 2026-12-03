@@ -1,4 +1,7 @@
 #!/bin/bash
+# Run the MuonH weight decay sweep.
+# Usage: nohup bash experiments/muonh_weight_decay/run.sh > logs/muonh_weight_decay.log 2>&1 &
+
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
