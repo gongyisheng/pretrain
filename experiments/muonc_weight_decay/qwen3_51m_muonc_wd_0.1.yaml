@@ -51,7 +51,7 @@ optimizer:
     muon_cls: muonc
     muon_kwargs:
       weight_decay: 0.1
-      momentum: 0.95
+      momentum: 0.99
       nesterov: true
       adjust_lr_fn: match_rms_adamw
       eps: 1e-8
