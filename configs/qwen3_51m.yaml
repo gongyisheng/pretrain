@@ -41,7 +41,7 @@ training:
   eval_steps: 100
 optimizer:
   optimizer_cls: muonadam
-  lr: 5e-4
+  lr: 1e-2
   optimizer_kwargs:
     adam_cls: adamw
     adam_kwargs:
@@ -50,16 +50,17 @@ optimizer:
       - 0.9
       - 0.99
       eps: 1e-8
+    muon_cls: muonh
     muon_kwargs:
-      weight_decay: 0.1
-      momentum: 0.95
+      weight_decay: 0.0
+      momentum: 0.99
       nesterov: true
-      adjust_lr_fn: match_rms_adamw
+      adjust_lr_fn: null
       eps: 1e-8
 scheduler:
   name: cosine
   warmup_steps: 1500
-  min_lr: 5e-5
+  min_lr: 1e-5
 logging:
   wandb_project: pretrain
   wandb_run_name: qwen3-51m
