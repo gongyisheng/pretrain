@@ -174,7 +174,7 @@ class MetricsCollector:
         self._steps_since_log += 1
         self._tokens_since_log += self.tokens_per_step
         self.total_tokens += self.tokens_per_step
-        if scaler.is_enabled() and scaler.get_scale() < self._scale_before:
+        if self._loss_scale < self._scale_before:
             self._skipped_steps += 1
 
         if self._param_snapshot is not None:
@@ -267,6 +267,9 @@ class MetricsCollector:
             d["optim/momentum_norm"] = self._momentum_norm
         if self._variance_norm is not None:
             d["optim/variance_norm"] = self._variance_norm
+        if self._loss_scale >= self._scale_before:
+            for name, value in metric_utils.compute_effective_lr(optimizer).items():
+                d[f"optim/{name}"] = value
 
         # Per-layer gradient norms (grads still live: zero_grad runs next step)
         if self.config.logging.log_grad_norms:

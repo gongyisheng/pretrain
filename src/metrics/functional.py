@@ -9,6 +9,13 @@ from src.metrics.activation import ActivationStats
 from src.metrics.quant import QuantizationStats
 from src.model.transformer import TransformerLM
 from src.quant.constants import EPS
+from src.training.optimizer import (
+    LionOptimizer,
+    MuonAdamOptimizer,
+    MuonHOptimizer,
+    MuonOptimizer,
+    adjust_muon_lr,
+)
 from src.utils.config import TrainConfig
 
 # ---------------------------------------------------------------------------
@@ -217,6 +224,65 @@ def compute_momentum_norm(optimizer: torch.optim.Optimizer) -> float | None:
 def compute_variance_norm(optimizer: torch.optim.Optimizer) -> float | None:
     """Return the L2 norm of second-moment buffers, or `None`."""
     return _aggregate_state_norm(optimizer, key="exp_avg_sq")
+
+
+@torch.no_grad()
+def compute_effective_lr(
+    optimizer: torch.optim.Optimizer | MuonAdamOptimizer,
+) -> dict[str, float]:
+    """Return each optimizer's RMS effective LR across updated elements."""
+    if isinstance(optimizer, MuonAdamOptimizer):
+        muon_rates = compute_effective_lr(optimizer.muon)
+        adam_rates = compute_effective_lr(optimizer.adam)
+        return muon_rates | adam_rates
+    if isinstance(optimizer, torch.optim.Adam):
+        name = "adam_eff_lr"
+    elif isinstance(optimizer, LionOptimizer):
+        name = "lion_eff_lr"
+    elif isinstance(optimizer, MuonOptimizer):
+        name = "muon_eff_lr"
+    else:
+        return {}
+
+    squared_norms = []
+    count = 0
+    for group in optimizer.param_groups:
+        lr = group["lr"]
+        for param in group["params"]:
+            state = optimizer.state.get(param)
+            if param.grad is None or not state or param.numel() == 0:
+                continue
+
+            if isinstance(optimizer, torch.optim.Adam):
+                variance = state.get("max_exp_avg_sq") if group["amsgrad"] else None
+                if variance is None:
+                    variance = state["exp_avg_sq"]
+                step = state["step"]
+                if isinstance(step, torch.Tensor):
+                    step = step.item() if step.is_cpu else step.double()
+                correction = 1 - group["betas"][1] ** step
+                rates = variance.to(
+                    torch.promote_types(variance.dtype, torch.float32), copy=True
+                )
+                rates.sqrt_().div_(correction**0.5).add_(group["eps"])
+                torch.div(lr, rates, out=rates)
+            elif isinstance(optimizer, MuonHOptimizer):
+                # The unit-Frobenius direction is scaled by each matrix's radius.
+                rates = state["radius"] * lr
+            else:
+                rate = lr
+                if isinstance(optimizer, MuonOptimizer):
+                    rate = adjust_muon_lr(lr, group["adjust_lr_fn"], *param.shape[-2:])
+                rates = torch.as_tensor(rate, dtype=torch.float64, device="cpu")
+
+            coordinates_per_rate = param.numel() // rates.numel()
+            norm = torch.linalg.vector_norm(rates, dtype=torch.float64)
+            squared_norms.append(norm.square() * coordinates_per_rate)
+            count += param.numel()
+
+    if not squared_norms:
+        return {}
+    return {name: (torch.stack(squared_norms).sum() / count).sqrt().item()}
 
 
 # ---------------------------------------------------------------------------

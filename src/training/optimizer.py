@@ -102,8 +102,6 @@ class AdamHOptimizer(torch.optim.Adam):
                 step = state["step"]
                 bias_correction = 1 - beta1**step
                 denom = exp_avg_sq.sqrt().div_(math.sqrt(1 - beta2**step)).add_(eps)
-                if eps == 0.0:
-                    denom.masked_fill_(denom == 0, 1.0)
                 if not is_hyperball_param:
                     weight = param.to(dtype=dtype)
                     if weight_decay != 0.0:
@@ -251,7 +249,9 @@ def _is_corrected_weight_decay_param(name: str, param: torch.nn.Parameter) -> bo
     return param.ndim >= 2 and "emb" not in name and "lm_head" not in name
 
 
-def _adjust_lr(lr: float, adjust_lr_fn: str | None, dim_out: int, dim_in: int) -> float:
+def adjust_muon_lr(
+    lr: float, adjust_lr_fn: str | None, dim_out: int, dim_in: int
+) -> float:
     """Scale Muon's learning rate by matrix shape."""
     if adjust_lr_fn is None or adjust_lr_fn == "original":
         ratio = math.sqrt(max(1, dim_out / dim_in))
@@ -371,7 +371,7 @@ class MuonOptimizer(torch.optim.Optimizer):
                     group["eps"],
                 )
 
-                adjusted_lr = _adjust_lr(
+                adjusted_lr = adjust_muon_lr(
                     lr, group["adjust_lr_fn"], shape[-2], shape[-1]
                 )
                 torch._foreach_mul_(params, 1 - lr * wd)

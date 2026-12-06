@@ -387,8 +387,6 @@ class Trainer:
             )
             self.model.post_step()
 
-            self.scheduler.step()
-
             # Defer loss sync to next iteration (save tensor, read later)
             prev_loss_tensor = accum_loss_tensor
 
@@ -400,6 +398,9 @@ class Trainer:
                 model=self.model,
                 optimizer=self.optimizer,
             )
+
+            self.scheduler.step()
+
             if log_dict is not None:
                 pbar.set_postfix(
                     loss=f"{log_dict['train/loss']:.4f}",

@@ -12,7 +12,12 @@ import torch
 
 from src.model import build_model
 from src.model.transformer import TransformerLM
-from src.training.optimizer import AdamWOptimizer, LionOptimizer
+from src.training.optimizer import (
+    AdamWOptimizer,
+    LionOptimizer,
+    MuonAdamOptimizer,
+    MuonOptimizer,
+)
 from src.metrics import functional as metric_utils
 from src.utils.config import ModelConfig, TrainConfig
 from tests.fast.layers.helper import (
@@ -211,6 +216,91 @@ def test_param_step_norm_zero_when_unchanged():
     model = torch.nn.Linear(4, 2)
     snapshot = metric_utils.snapshot_params(model)
     assert metric_utils.compute_param_step_norm(model, snapshot) == 0.0
+
+
+def test_compute_effective_lr_precision():
+    first = torch.nn.Parameter(torch.zeros(2))
+    second = torch.nn.Parameter(torch.zeros(3))
+    inactive = torch.nn.Parameter(torch.zeros(4))
+    adam = AdamWOptimizer(
+        [
+            {
+                "params": [first],
+                "lr": 0.2,
+                "betas": (0.9, 0.5),
+                "eps": 0.1,
+                "amsgrad": True,
+            },
+            {"params": [second, inactive], "lr": 0.4, "betas": (0.9, 0.75), "eps": 0.2},
+        ]
+    )
+    first.grad = torch.tensor([3.0, 1.0])
+    inactive.grad = torch.ones_like(inactive)
+    assert metric_utils.compute_effective_lr(adam) == {}
+    adam.step()
+    inactive.grad = None
+    first.grad = torch.tensor([1.0, 2.0])
+    second.grad = torch.tensor([4.0, 0.0, 2.0])
+    adam.step()
+
+    # AMSGrad's corrected maxima at t=2 are [6, 3]. The other group is at t=1.
+    rates = [
+        0.2 / (math.sqrt(6) + 0.1),
+        0.2 / (math.sqrt(3) + 0.1),
+        0.4 / 4.2,
+        2.0,
+        0.4 / 2.2,
+    ]
+    expected_rms = math.sqrt(statistics.mean(rate**2 for rate in rates))
+    assert metric_utils.compute_effective_lr(adam) == pytest.approx(
+        {"adam_eff_lr": expected_rms}
+    )
+
+
+DIRECTION_LR_CASES = [
+    ("lion", {"lion_eff_lr": math.sqrt((2 * 0.1**2 + 3 * 0.3**2) / 5)}),
+    ("muon", {"muon_eff_lr": math.sqrt((16 * 0.2**2 + 16 * 0.4**2) / 32)}),
+    (
+        "muonh_adamh",
+        {
+            "muon_eff_lr": math.sqrt((6 * 0.2**2 + 6 * 0.4**2 + 4 * 0.1**2) / 16),
+            "adam_eff_lr": math.inf,
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize("variant, expected", DIRECTION_LR_CASES)
+def test_compute_effective_lr(variant, expected):
+    if variant == "lion":
+        first = torch.nn.Parameter(torch.zeros(2))
+        second = torch.nn.Parameter(torch.zeros(3))
+        optimizer = LionOptimizer(
+            [{"params": [first]}, {"params": [second], "lr": 0.3}], lr=0.1
+        )
+    elif variant == "muon":
+        tall = torch.nn.Parameter(torch.ones(8, 2))
+        wide = torch.nn.Parameter(torch.ones(2, 8))
+        optimizer = MuonOptimizer([tall, wide], lr=0.2, adjust_lr_fn="original")
+    else:
+        # The two 2x3 matrices have radii 2 and 4, the 2x2 matrix has radius 1.
+        experts = torch.zeros(2, 2, 3)
+        experts[:, 0, 0] = torch.tensor([2.0, 4.0])
+        matrix = torch.nn.Parameter(torch.full((2, 2), 0.5))
+        bias = torch.nn.Parameter(torch.ones(3))
+        optimizer = MuonAdamOptimizer(
+            [{"params": [torch.nn.Parameter(experts), matrix]}],
+            [{"params": [bias], "lr": 0.3}],
+            lr=0.1,
+            muon_cls="muonh",
+            adam_cls="adamh",
+            adam_kwargs={"eps": 0.0},
+        )
+    for group in optimizer.param_groups:
+        for param in group["params"]:
+            param.grad = torch.zeros_like(param)
+    optimizer.step()
+    assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(expected)
 
 
 def test_momentum_norm_reads_exp_avg_buffers():

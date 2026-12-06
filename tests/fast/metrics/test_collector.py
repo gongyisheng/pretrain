@@ -16,6 +16,7 @@ from src.metrics.convert import apply_activation_monitoring
 from src.metrics.functional import compute_activation_norm
 from src.metrics.quant import QuantizationStats
 from src.model import build_model
+from src.training.optimizer import ConstantWarmupScheduler
 from src.utils.config import ModelConfig, TrainConfig
 
 
@@ -234,6 +235,32 @@ def test_step_norms_absent_when_disabled():
     d = tracker.log_train(step=1, model=model, optimizer=opt)
     assert "optim/param_step_norm" not in d
     assert "optim/momentum_norm" not in d
+
+
+def test_metrics_collector_log_train_effective_lr():
+    tracker, _ = _tracker(_cfg(log_every=2, log_optimizer_step_norms=False))
+    weight = torch.nn.Parameter(torch.ones(1))
+    model = torch.nn.ParameterList([weight])
+    optimizer = torch.optim.AdamW([weight], lr=0.5, betas=(0.5, 0.5), eps=0.5)
+    scheduler = ConstantWarmupScheduler(optimizer, warmup_steps=8, max_lr=1.0)
+    scaler = torch.amp.GradScaler(weight.device.type, init_scale=4.0)
+
+    for step in range(4):
+        optimizer.zero_grad(set_to_none=True)
+        gradient = 1.5 if step < 3 else math.inf
+        scaler.scale(weight.sum() * gradient).backward()
+        scaler.unscale_(optimizer)
+        tracker.snapshot_pre_step(model, step, scaler)
+        scaler.step(optimizer)
+        scaler.update()
+        tracker.on_train_step(1.0, gradient, model, optimizer, scaler)
+        tracker.log_train(step + 1, model, optimizer)
+        scheduler.step()
+
+    assert [step for step, _ in tracker.logger.logs] == [2, 4]
+    # Step 2 applied lr=1/8, with sqrt(v_hat)=1.5. AMP skipped step 4.
+    assert tracker.logger.logs[0][1]["optim/adam_eff_lr"] == 0.0625
+    assert "optim/adam_eff_lr" not in tracker.logger.logs[1][1]
 
 
 def test_non_finite_loss_not_guarded_here():
