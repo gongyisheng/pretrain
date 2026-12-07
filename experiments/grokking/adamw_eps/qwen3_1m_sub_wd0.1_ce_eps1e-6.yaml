@@ -41,15 +41,15 @@ training:
 optimizer:
   optimizer_cls: adamw
   lr: 1e-3
+  lr_scheduler_cls: constant
+  lr_scheduler_kwargs:
+    warmup_steps: 0
   optimizer_kwargs:
     weight_decay: 0.1
     betas:
     - 0.9
     - 0.98
     eps: 1e-6
-scheduler:
-  name: constant
-  warmup_steps: 0
 logging:
   wandb_project: pretrain-grokking
   wandb_run_name: grokking-qwen3-1m-sub-wd0.1-ce-eps1e-6

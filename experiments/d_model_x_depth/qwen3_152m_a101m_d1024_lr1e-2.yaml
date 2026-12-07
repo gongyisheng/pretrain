@@ -45,6 +45,10 @@ training:
 optimizer:
   optimizer_cls: muonadam
   lr: 1e-2
+  lr_scheduler_cls: cosine_decay
+  lr_scheduler_kwargs:
+    warmup_steps: 1500
+    min_lr: 1e-5
   optimizer_kwargs:
     adam_cls: adamw
     adam_kwargs:
@@ -60,10 +64,6 @@ optimizer:
       nesterov: true
       adjust_lr_fn: null
       eps: 1e-8
-scheduler:
-  name: cosine
-  warmup_steps: 1500
-  min_lr: 1e-5
 logging:
   wandb_project: pretrain-d-model-x-depth
   wandb_run_name: qwen3-152m-a101m-d1024-lr1e-2

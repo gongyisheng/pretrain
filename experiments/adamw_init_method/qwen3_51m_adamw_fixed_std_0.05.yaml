@@ -48,6 +48,10 @@ training:
 optimizer:
   optimizer_cls: adamw
   lr: 5e-3
+  lr_scheduler_cls: cosine_decay
+  lr_scheduler_kwargs:
+    warmup_steps: 1500
+    min_lr: 1e-5
   optimizer_kwargs:
     weight_decay: 0.1
     betas:
@@ -55,10 +59,6 @@ optimizer:
     - 0.99
     eps: 1e-8
 
-scheduler:
-  name: cosine
-  warmup_steps: 1500
-  min_lr: 1e-5
 
 logging:
   wandb_project: pretrain-adamw-init-method

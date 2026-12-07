@@ -38,16 +38,16 @@ training:
 optimizer:
   optimizer_cls: adamw
   lr: 2e-4
+  lr_scheduler_cls: cosine_decay
+  lr_scheduler_kwargs:
+    warmup_steps: 1500
+    min_lr: 2e-5
   optimizer_kwargs:
     weight_decay: 0.1
     betas:
     - 0.9
     - 0.95
     eps: 1e-8
-scheduler:
-  name: cosine
-  warmup_steps: 1500
-  min_lr: 2e-5
 logging:
   wandb_project: pretrain-tie-word-embd
   wandb_run_name: qwen3-0.5b-untied
