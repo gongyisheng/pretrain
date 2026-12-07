@@ -539,8 +539,8 @@ class MuonAdamOptimizer:
         if adam_optimizer_cls is None:
             raise ValueError(f"unknown Adam companion: {adam_cls!r}")
         if muon_groups or adam_groups:
-            muon_groups = muon_groups or [{"params": []}]
-            adam_groups = adam_groups or [{"params": []}]
+            muon_groups = muon_groups or [{"params": [], "max_lr": lr}]
+            adam_groups = adam_groups or [{"params": [], "max_lr": lr}]
         self.muon_cls = muon_cls
         muon_kwargs = {} if muon_kwargs is None else muon_kwargs
         self.muon = muon_optimizer_cls(muon_groups, lr=lr, **muon_kwargs)
@@ -621,7 +621,6 @@ def build_optimizer(
         muon_optimizer = None
         default_optimizer = OPTIMIZER_REGISTRY[optimizer_name]
     corrected_optimizers = (AdamCOptimizer, MuonCOptimizer)
-    hyperball_optimizers = (AdamHOptimizer, MuonHOptimizer)
     patterns = [(re.compile(k), k) for k in config.optimizer.lr_mult.keys()]
     groups: dict = {}
 
@@ -662,18 +661,16 @@ def build_optimizer(
         group_optimizer,
         use_corrected_weight_decay,
     ), params in groups.items():
-        mult = config.optimizer.lr_mult.get(matched, 1.0) if matched else 1.0
+        mult = config.optimizer.lr_mult.get(matched, 1.0)
+        peak_lr = config.optimizer.lr * mult
         group = {
             "params": params,
-            "lr_mult": mult,
+            "lr": peak_lr,
+            "max_lr": peak_lr,
             "use_corrected_weight_decay": use_corrected_weight_decay,
         }
         if is_no_decay:
             group["weight_decay"] = 0.0
-        if group_optimizer in (*corrected_optimizers, *hyperball_optimizers):
-            group["lr"] = config.optimizer.lr * mult
-        if group_optimizer in corrected_optimizers:
-            group["max_lr"] = group["lr"]
         if group_optimizer is muon_optimizer:
             muon_groups.append(group)
         else:
@@ -692,8 +689,8 @@ def build_optimizer(
     return default_optimizer(param_groups, lr=config.optimizer.lr, **kwargs)
 
 
-class CosineWarmupScheduler:
-    """Linear warmup followed by cosine decay to min_lr."""
+class DecayScheduler:
+    """Linear warmup followed by decay to min_lr at max_steps."""
 
     def __init__(
         self, optimizer, warmup_steps: int, max_steps: int, min_lr: float, max_lr: float
@@ -707,21 +704,23 @@ class CosineWarmupScheduler:
 
     def step(self):
         self.current_step += 1
-        lr = self.get_lr()
-        for pg in self.optimizer.param_groups:
-            pg["lr"] = lr * pg.get("lr_mult", 1.0)
+        fraction = self.get_lr() / self.max_lr
+        for group in self.optimizer.param_groups:
+            group["lr"] = group["max_lr"] * fraction
 
     def get_lr(self):
-        if self.current_step < self.warmup_steps:
-            return self.max_lr * self.current_step / self.warmup_steps
         if self.current_step >= self.max_steps:
             return self.min_lr
+        if self.current_step < self.warmup_steps:
+            return self.max_lr * self.current_step / self.warmup_steps
         progress = (self.current_step - self.warmup_steps) / (
             self.max_steps - self.warmup_steps
         )
-        return self.min_lr + 0.5 * (self.max_lr - self.min_lr) * (
-            1 + math.cos(math.pi * progress)
-        )
+        fraction = self._decay_fraction(progress)
+        return self.min_lr + (self.max_lr - self.min_lr) * fraction
+
+    def _decay_fraction(self, progress):
+        raise NotImplementedError
 
     def state_dict(self):
         return {
@@ -740,7 +739,21 @@ class CosineWarmupScheduler:
         self.max_lr = state_dict.get("max_lr", self.max_lr)
 
 
-class ConstantWarmupScheduler:
+class CosineDecayScheduler(DecayScheduler):
+    """Linear warmup followed by cosine decay to min_lr."""
+
+    def _decay_fraction(self, progress):
+        return 0.5 * (1 + math.cos(math.pi * progress))
+
+
+class ConstantDecayScheduler(DecayScheduler):
+    """Linear warmup followed by a fixed LR decrement per step to min_lr."""
+
+    def _decay_fraction(self, progress):
+        return 1 - progress
+
+
+class ConstantLRScheduler:
     """Linear warmup from 0 to max_lr over `warmup_steps`, then constant at max_lr."""
 
     def __init__(self, optimizer, warmup_steps: int, max_lr: float):
@@ -751,9 +764,9 @@ class ConstantWarmupScheduler:
 
     def step(self):
         self.current_step += 1
-        lr = self.get_lr()
-        for pg in self.optimizer.param_groups:
-            pg["lr"] = lr * pg.get("lr_mult", 1.0)
+        fraction = self.get_lr() / self.max_lr
+        for group in self.optimizer.param_groups:
+            group["lr"] = group["max_lr"] * fraction
 
     def get_lr(self):
         if self.warmup_steps > 0 and self.current_step < self.warmup_steps:
@@ -774,28 +787,21 @@ class ConstantWarmupScheduler:
 
 
 SCHEDULER_REGISTRY = {
-    "cosine": CosineWarmupScheduler,
-    "constant": ConstantWarmupScheduler,
+    "cosine_decay": CosineDecayScheduler,
+    "constant": ConstantLRScheduler,
+    "constant_decay": ConstantDecayScheduler,
 }
 
 
 def build_scheduler(optimizer, config: "TrainConfig"):
     """Build the configured learning-rate scheduler."""
-    name = config.scheduler.name
-    if name not in SCHEDULER_REGISTRY:
+    name = config.optimizer.lr_scheduler_cls
+    scheduler_cls = SCHEDULER_REGISTRY.get(name)
+    if scheduler_cls is None:
         raise ValueError(
             f"unknown scheduler: {name!r}; expected one of {sorted(SCHEDULER_REGISTRY)}"
         )
-    if name == "cosine":
-        return CosineWarmupScheduler(
-            optimizer=optimizer,
-            warmup_steps=config.scheduler.warmup_steps,
-            max_steps=config.training.max_steps,
-            min_lr=config.scheduler.min_lr,
-            max_lr=config.optimizer.lr,
-        )
-    return ConstantWarmupScheduler(
-        optimizer=optimizer,
-        warmup_steps=config.scheduler.warmup_steps,
-        max_lr=config.optimizer.lr,
-    )
+    kwargs = config.optimizer.lr_scheduler_kwargs
+    if issubclass(scheduler_cls, DecayScheduler):
+        kwargs = dict(max_steps=config.training.max_steps, **kwargs)
+    return scheduler_cls(optimizer, max_lr=config.optimizer.lr, **kwargs)

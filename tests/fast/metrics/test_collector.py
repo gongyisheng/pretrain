@@ -16,7 +16,7 @@ from src.metrics.convert import apply_activation_monitoring
 from src.metrics.functional import compute_activation_norm
 from src.metrics.quant import QuantizationStats
 from src.model import build_model
-from src.training.optimizer import ConstantWarmupScheduler
+from src.training.optimizer import ConstantLRScheduler
 from src.utils.config import ModelConfig, TrainConfig
 
 
@@ -241,8 +241,12 @@ def test_metrics_collector_log_train_effective_lr():
     tracker, _ = _tracker(_cfg(log_every=2, log_optimizer_step_norms=False))
     weight = torch.nn.Parameter(torch.ones(1))
     model = torch.nn.ParameterList([weight])
-    optimizer = torch.optim.AdamW([weight], lr=0.5, betas=(0.5, 0.5), eps=0.5)
-    scheduler = ConstantWarmupScheduler(optimizer, warmup_steps=8, max_lr=1.0)
+    optimizer = torch.optim.AdamW(
+        [{"params": [weight], "lr": 0.5, "max_lr": 1.0}],
+        betas=(0.5, 0.5),
+        eps=0.5,
+    )
+    scheduler = ConstantLRScheduler(optimizer, warmup_steps=8, max_lr=1.0)
     scaler = torch.amp.GradScaler(weight.device.type, init_scale=4.0)
 
     for step in range(4):

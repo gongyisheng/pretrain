@@ -266,15 +266,30 @@ def compute_effective_lr(
                 )
                 rates.sqrt_().div_(correction**0.5).add_(group["eps"])
                 torch.div(lr, rates, out=rates)
-            elif isinstance(optimizer, MuonHOptimizer):
-                # The unit-Frobenius direction is scaled by each matrix's radius.
-                rates = state["radius"] * lr
-            else:
+            elif isinstance(optimizer, MuonOptimizer):
+                momentum = group["momentum"]
                 rate = lr
-                if isinstance(optimizer, MuonOptimizer):
-                    rate = adjust_muon_lr(lr, group["adjust_lr_fn"], *param.shape[-2:])
-                rates = torch.as_tensor(rate, dtype=torch.float64, device="cpu")
+                if abs(momentum) < 1:
+                    noise_variance = (1 - momentum) / (1 + momentum)
+                    if group["nesterov"]:
+                        noise_variance *= 1 + 2 * momentum * (1 - momentum**2)
+                    rate = lr / math.sqrt(noise_variance)
+                elif lr != 0:
+                    rate = math.nan
 
+                rows, cols = param.shape[-2:]
+                if isinstance(optimizer, MuonHOptimizer):
+                    # Unit Frobenius norm before projection onto the weight sphere.
+                    rates = state["radius"] * (rate / math.sqrt(rows * cols))
+                else:
+                    rate = adjust_muon_lr(rate, group["adjust_lr_fn"], rows, cols)
+                    # A full-rank polar factor has squared Frobenius norm min(rows, cols).
+                    rates = rate / math.sqrt(max(rows, cols))
+            else:
+                rates = lr
+
+            if not isinstance(rates, torch.Tensor):
+                rates = torch.tensor(rates, dtype=torch.float64, device="cpu")
             coordinates_per_rate = param.numel() // rates.numel()
             norm = torch.linalg.vector_norm(rates, dtype=torch.float64)
             squared_norms.append(norm.square() * coordinates_per_rate)

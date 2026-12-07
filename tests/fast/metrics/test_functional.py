@@ -257,21 +257,41 @@ def test_compute_effective_lr_precision():
     )
 
 
+# Squared per-coordinate rates, summed over the 3x2 and 2x8 Muon matrices.
+TALL_RATE_SUM_SQ = 6 * 0.2**2 / 2
+WIDE_RATE_SUM_SQ = 16 * (0.2 * 0.3) ** 2
+
 DIRECTION_LR_CASES = [
-    ("lion", {"lion_eff_lr": math.sqrt((2 * 0.1**2 + 3 * 0.3**2) / 5)}),
-    ("muon", {"muon_eff_lr": math.sqrt((16 * 0.2**2 + 16 * 0.4**2) / 32)}),
+    ("lion", None, {"lion_eff_lr": math.sqrt((2 * 0.1**2 + 3 * 0.3**2) / 5)}),
+    (
+        "muon",
+        0.0,
+        {"muon_eff_lr": math.sqrt((TALL_RATE_SUM_SQ + WIDE_RATE_SUM_SQ) / 22)},
+    ),
+    # At μ=0.5 the squared gains are 3 for ordinary momentum and 12/7 for Nesterov.
+    (
+        "muon",
+        0.5,
+        {
+            "muon_eff_lr": math.sqrt(
+                (3 * TALL_RATE_SUM_SQ + 12 / 7 * WIDE_RATE_SUM_SQ) / 22
+            )
+        },
+    ),
+    ("muon", 1.0, {"muon_eff_lr": math.nan}),
     (
         "muonh_adamh",
+        0.5,
         {
-            "muon_eff_lr": math.sqrt((6 * 0.2**2 + 6 * 0.4**2 + 4 * 0.1**2) / 16),
+            "muon_eff_lr": math.sqrt(12 / 7 * (0.2**2 + 0.4**2 + 0.1**2) / 16),
             "adam_eff_lr": math.inf,
         },
     ),
 ]
 
 
-@pytest.mark.parametrize("variant, expected", DIRECTION_LR_CASES)
-def test_compute_effective_lr(variant, expected):
+@pytest.mark.parametrize("variant, momentum, expected", DIRECTION_LR_CASES)
+def test_compute_effective_lr(variant, momentum, expected):
     if variant == "lion":
         first = torch.nn.Parameter(torch.zeros(2))
         second = torch.nn.Parameter(torch.zeros(3))
@@ -279,9 +299,16 @@ def test_compute_effective_lr(variant, expected):
             [{"params": [first]}, {"params": [second], "lr": 0.3}], lr=0.1
         )
     elif variant == "muon":
-        tall = torch.nn.Parameter(torch.ones(8, 2))
+        tall = torch.nn.Parameter(torch.ones(3, 2))
         wide = torch.nn.Parameter(torch.ones(2, 8))
-        optimizer = MuonOptimizer([tall, wide], lr=0.2, adjust_lr_fn="original")
+        optimizer = MuonOptimizer(
+            [
+                {"params": [tall], "nesterov": False, "adjust_lr_fn": "original"},
+                {"params": [wide], "lr": 0.3, "adjust_lr_fn": "match_rms_adamw"},
+            ],
+            lr=0.2,
+            momentum=momentum,
+        )
     else:
         # The two 2x3 matrices have radii 2 and 4, the 2x2 matrix has radius 1.
         experts = torch.zeros(2, 2, 3)
@@ -293,6 +320,7 @@ def test_compute_effective_lr(variant, expected):
             [{"params": [bias], "lr": 0.3}],
             lr=0.1,
             muon_cls="muonh",
+            muon_kwargs={"momentum": momentum},
             adam_cls="adamh",
             adam_kwargs={"eps": 0.0},
         )
@@ -300,7 +328,9 @@ def test_compute_effective_lr(variant, expected):
         for param in group["params"]:
             param.grad = torch.zeros_like(param)
     optimizer.step()
-    assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(expected)
+    assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(
+        expected, nan_ok=True
+    )
 
 
 def test_momentum_norm_reads_exp_avg_buffers():

@@ -10,6 +10,7 @@ from src.utils.config import (
     INIT_DISTRIBUTIONS,
     INIT_METHODS,
     ModelConfig,
+    OptimizerConfig,
     TrainConfig,
     load_config,
     TrainingConfig,
@@ -139,9 +140,10 @@ MINIMAL_CONFIG = {
     "optimizer": {
         "optimizer_cls": "adamw",
         "lr": 1e-3,
+        "lr_scheduler_cls": "cosine_decay",
+        "lr_scheduler_kwargs": {"warmup_steps": 2, "min_lr": 1e-4},
         "optimizer_kwargs": {"betas": [0.9, 0.95], "eps": 1e-8, "weight_decay": 0.1},
     },
-    "scheduler": {"name": "cosine", "warmup_steps": 2, "min_lr": 1e-4},
     "logging": {"wandb_project": "test", "wandb_run_name": "test", "log_every": 1},
 }
 
@@ -434,6 +436,7 @@ def test_load_config_optimizer_nested_kwargs(tmp_path, muon_cls, adam_cls):
 
 def test_load_config_overrides(tmp_path):
     config_data = copy.deepcopy(MINIMAL_CONFIG)
+    config_data["training"]["mixed_precision"] = "bf16"
     config_data["quantization"] = {
         "enabled": True,
         "dtype": {"weight": "fp8_e4m3"},
@@ -443,21 +446,30 @@ def test_load_config_overrides(tmp_path):
         overrides=[
             "optimizer.lr=3e-4",
             "optimizer.optimizer_kwargs.weight_decay=3e-2",
+            "optimizer.optimizer_kwargs.fused=false",
             "training.batch_size=8",
+            "training.mixed_precision=no",
+            "quantization.dtype.weight.dgrad=bf16",
             "quantization.enabled_after_steps=2",
             "quantization.enabled_before_steps=3",
             "optimizer.lr_mult.token_emb=3e-4",
+            "logging.wandb_run_name=2026",
             "seed=23",
             "model.pos_emb_kwargs.rope_theta=5000",
         ],
     )
     assert config.optimizer.lr == 3e-4
     assert config.optimizer.optimizer_kwargs["weight_decay"] == 3e-2
+    assert config.optimizer.optimizer_kwargs["fused"] is False
     assert config.training.batch_size == 8
+    assert config.training.mixed_precision == "no"
     assert config.quantization.enabled_after_steps == 2
     assert config.quantization.enabled_before_steps == 3
     assert isinstance(config.quantization.enabled_before_steps, int)
-    assert config.optimizer.lr_mult["token_emb"] == 3e-4
+    assert config.quantization.dtype["act"]["fwd"] == "fp32"
+    assert config.quantization.dtype["weight"] == {"fwd": "fp8_e4m3", "dgrad": "bf16"}
+    assert config.optimizer.lr_mult == {"lm_head": 1.0, "token_emb": 3e-4}
+    assert config.logging.wandb_run_name == "2026"
     assert config.seed == 23
     assert config.model.pos_emb_kwargs["rope_theta"] == 5000
 
@@ -474,9 +486,42 @@ def test_load_config_overrides(tmp_path):
 
 def test_load_config_coerces_nested_kwargs(tmp_path):
     p = tmp_path / "c.yaml"
-    p.write_text("model:\n  pos_emb_kwargs:\n    rope_theta: 1e4\n")
+    p.write_text(
+        """model:
+  attn:
+    - attn_cls: gqa
+      attn_kwargs:
+        n_heads: '4'
+  mlp:
+    - mlp_cls: dense
+      mlp_kwargs:
+        intermediate_size: '256'
+  norm_kwargs:
+    eps: 1e-5
+  pos_emb_kwargs:
+    rope_theta: 1e4
+  residual_kwargs:
+    scale: '2'
+tokenizer_training:
+  method_kwargs:
+    eval_num_docs: '100'
+optimizer:
+  optimizer_kwargs:
+    eps: 1e-7
+  lr_scheduler_kwargs:
+    warmup_steps: '2'
+    min_lr: 1e-5
+"""
+    )
     cfg = load_config(str(p))
+    assert cfg.model.resolve_attn(0)[1]["n_heads"] == 4
+    assert cfg.model.resolve_mlp(0)[1]["intermediate_size"] == 256
+    assert cfg.model.norm_kwargs["eps"] == 1e-5
     assert cfg.model.pos_emb_kwargs["rope_theta"] == 10000.0
+    assert cfg.model.residual_kwargs["scale"] == 2
+    assert cfg.tokenizer_training.method_kwargs["eval_num_docs"] == 100
+    assert cfg.optimizer.optimizer_kwargs["eps"] == 1e-7
+    assert cfg.optimizer.lr_scheduler_kwargs == {"warmup_steps": 2, "min_lr": 1e-5}
 
 
 # ==================== TrainingConfig / DataConfig ====================
@@ -1115,16 +1160,49 @@ def test_modelconfig_validates_attn_dims():
         )
 
 
-# ==================== string-field validation ====================
+# ==================== optimizer scheduler validation ====================
 
 
-def test_scheduler_unknown_name_raises():
-    from src.utils.config import SchedulerConfig
+def test_optimizer_config_lr_scheduler():
+    assert OptimizerConfig().lr_scheduler_kwargs == {
+        "warmup_steps": 100,
+        "min_lr": 1e-5,
+    }
+    constant = OptimizerConfig(lr_scheduler_cls="constant")
+    assert constant.lr_scheduler_kwargs == {"warmup_steps": 100}
+    cosine = OptimizerConfig(lr=1e-3, lr_scheduler_kwargs={"min_lr": 0.0})
+    assert cosine.lr_scheduler_kwargs["min_lr"] == 0.0
+
+
+def test_optimizer_config_learning_rate_bounds_raise_error():
+    with pytest.raises(ValueError):
+        OptimizerConfig(lr_scheduler_cls="step")
+    with pytest.raises(ValueError):
+        OptimizerConfig(lr=0.0)
+    with pytest.raises(ValueError):
+        OptimizerConfig(lr=1e-3, lr_scheduler_kwargs={"min_lr": 2e-3})
+    with pytest.raises(ValueError):
+        OptimizerConfig(lr_scheduler_kwargs={"min_lr": -1e-4})
+
+
+def test_load_config_optimizer_scheduler_bounds(tmp_path):
+    raw = copy.deepcopy(MINIMAL_CONFIG)
+    raw["optimizer"]["lr_scheduler_kwargs"]["min_lr"] = 2e-3
+    path = _write_yaml(tmp_path, raw)
 
     with pytest.raises(ValueError):
-        SchedulerConfig(name="step")
-    SchedulerConfig(name="cosine")
-    SchedulerConfig(name="constant")
+        load_config(path)
+
+    config = load_config(
+        path,
+        [
+            "optimizer.lr=1.5e-3",
+            "optimizer.lr_scheduler_kwargs.min_lr=1.5e-3",
+        ],
+    )
+    assert (
+        config.optimizer.lr == config.optimizer.lr_scheduler_kwargs["min_lr"] == 1.5e-3
+    )
 
 
 OPTIMIZER_DEFAULT_CASES = [
