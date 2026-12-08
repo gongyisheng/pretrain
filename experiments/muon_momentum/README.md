@@ -18,7 +18,7 @@ The parameter count is 50,931,264, computed with `TransformerLM.compute_paramete
 
 The hybrid `muonadam` optimizer uses Muon with the listed momentum, Nesterov enabled, `match_rms_adamw` learning-rate adjustment, and ε `1e-8`. Its AdamW companion uses fixed β₁/β₂ `(0.9, 0.99)` and ε `1e-8`; weight decay is fixed at `0.1`.
 
-All other settings match the base configuration: sequence length 1024, effective batch size 256 (batch size 16 × accumulation 16), 50,000 steps, 13.1072B tokens, bf16, gradient clipping 1.0, and a cosine schedule from `5e-4` to `5e-5` with 1,500 warmup steps. Evaluation runs every 100 steps for 100 batches; checkpoints run every 5,000 steps.
+All other settings match the base configuration: sequence length 1024, effective batch size 256 (batch size 16 × accumulation 16), 50,000 steps, 13.1072B tokens, bf16, gradient clipping 1.0, and a cosine schedule from `1e-2` to `1e-5` with 1,500 warmup steps. Evaluation runs every 100 steps for 100 batches; checkpoints run every 5,000 steps.
 
 ## Run
 

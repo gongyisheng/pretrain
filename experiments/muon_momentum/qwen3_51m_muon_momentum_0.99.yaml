@@ -41,11 +41,11 @@ training:
   eval_steps: 100
 optimizer:
   optimizer_cls: muonadam
-  lr: 5e-4
+  lr: 1e-2
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
     warmup_steps: 1500
-    min_lr: 5e-5
+    min_lr: 1e-5
   optimizer_kwargs:
     adam_cls: adamw
     adam_kwargs:
