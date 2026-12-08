@@ -57,7 +57,6 @@ optimizer:
     - 0.95
     eps: 1e-8
 
-
 logging:
   wandb_project: pretrain-adamc
   wandb_run_name: qwen3-51m-adamc-steps-200k-bs-256

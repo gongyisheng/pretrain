@@ -56,7 +56,6 @@ optimizer:
     - 0.999
     eps: 1e-8
 
-
 logging:
   wandb_project: pretrain-adamw-b1-b2
   wandb_run_name: qwen3-51m-adamw-b1-0.9-b2-0.999

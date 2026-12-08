@@ -18,12 +18,14 @@ model:
   pos_emb_cls: rope
   pos_emb_kwargs:
     rope_theta: 10000.0
+
 data:
   dataset: openwebtext
   tokenizer_path: tokenizers/custom_bpe_50k
   data_dir: data/
   val_split: 0.01
   num_workers: 4
+
 training:
   batch_size: 16
   gradient_accumulation_steps: 16
@@ -35,6 +37,7 @@ training:
   eval_every: 100
   eval_steps: 25
   intra_doc_masking: true
+
 optimizer:
   optimizer_cls: adamw
   lr: 6e-4
@@ -48,6 +51,7 @@ optimizer:
     - 0.9
     - 0.95
     eps: 1e-8
+
 logging:
   wandb_project: pretrain-seq-len
   wandb_run_name: qwen3-57m-seq512

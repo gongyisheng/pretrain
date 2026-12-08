@@ -90,7 +90,6 @@ optimizer:
       adjust_lr_fn: match_rms_adamw
       eps: 1e-8
 
-
 logging:
   wandb_project: pretrain-int4-weight-selective-layers
   wandb_run_name: qwen3-51m-int4-w4a16-skip-0-1

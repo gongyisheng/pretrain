@@ -29,12 +29,14 @@ model:
   pos_emb_kwargs:
     rope_theta: 10000.0
   dropout_embd: 0.0
+
 data:
   dataset: openwebtext
   tokenizer_path: tokenizers/custom_bpe_50k
   data_dir: data/
   val_split: 0.01
   num_workers: 4
+
 quantization:
   enabled: true
   dtype:
@@ -54,6 +56,7 @@ quantization:
     act: RNE
     grad_out: RNE
   exclude: [lm_head]
+
 training:
   batch_size: 16
   gradient_accumulation_steps: 16
@@ -64,6 +67,7 @@ training:
   checkpoint_every: 5000
   eval_every: 100
   eval_steps: 100
+
 optimizer:
   optimizer_cls: muonadam
   lr: 5e-4
@@ -85,6 +89,7 @@ optimizer:
       nesterov: true
       adjust_lr_fn: match_rms_adamw
       eps: 1e-8
+
 logging:
   wandb_project: pretrain-int8-activation-limit
   wandb_run_name: qwen3-51m-int8-w8a8-act-limit7

@@ -71,7 +71,6 @@ optimizer:
       - 0.99
       eps: 1e-8
 
-
 logging:
   wandb_project: pretrain-muonh-weight-decay
   wandb_run_name: qwen3-51m-muonh-wd-0.05

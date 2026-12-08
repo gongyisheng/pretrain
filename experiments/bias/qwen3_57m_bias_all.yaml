@@ -20,12 +20,14 @@ model:
   pos_emb_cls: rope
   pos_emb_kwargs:
     rope_theta: 10000.0
+
 data:
   dataset: openwebtext
   tokenizer_path: tokenizers/custom_bpe_50k
   data_dir: data/
   val_split: 0.01
   num_workers: 4
+
 training:
   batch_size: 16
   gradient_accumulation_steps: 16
@@ -36,6 +38,7 @@ training:
   checkpoint_every: 5000
   eval_every: 1000
   eval_steps: 200
+
 optimizer:
   optimizer_cls: adamw
   lr: 6e-4
@@ -49,6 +52,7 @@ optimizer:
     - 0.9
     - 0.95
     eps: 1e-8
+
 logging:
   wandb_project: pretrain-bias
   wandb_run_name: qwen3-57m-bias-all

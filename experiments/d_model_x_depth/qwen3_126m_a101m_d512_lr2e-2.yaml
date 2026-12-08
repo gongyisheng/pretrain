@@ -26,12 +26,14 @@ model:
   init_method: lecun
   init_std: 0.02
   init_distribution: normal
+
 data:
   dataset: openwebtext
   tokenizer_path: tokenizers/custom_bpe_50k
   data_dir: data/
   val_split: 0.01
   num_workers: 4
+
 training:
   batch_size: 16
   gradient_accumulation_steps: 16
@@ -42,6 +44,7 @@ training:
   checkpoint_every: 5000
   eval_every: 100
   eval_steps: 100
+
 optimizer:
   optimizer_cls: muonadam
   lr: 2e-2
@@ -64,6 +67,7 @@ optimizer:
       nesterov: true
       adjust_lr_fn: null
       eps: 1e-8
+
 logging:
   wandb_project: pretrain-d-model-x-depth
   wandb_run_name: qwen3-126m-a101m-d512-lr2e-2

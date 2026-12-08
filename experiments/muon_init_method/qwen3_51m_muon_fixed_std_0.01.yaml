@@ -68,7 +68,6 @@ optimizer:
       - 0.99
       eps: 1e-8
 
-
 logging:
   wandb_project: pretrain-muon-init-method
   wandb_run_name: qwen3_51m_muon_fixed_std_0.01

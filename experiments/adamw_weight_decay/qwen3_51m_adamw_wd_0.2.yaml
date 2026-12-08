@@ -56,7 +56,6 @@ optimizer:
     - 0.95
     eps: 1e-8
 
-
 logging:
   wandb_project: pretrain-adamw-weight-decay
   wandb_run_name: qwen3-51m-adamw-wd-0.2
