@@ -54,11 +54,10 @@ optimizer:
   lr_scheduler_kwargs:
     warmup_steps: 1500
     min_lr: 1e-5
-  lr_mult: {}
   optimizer_kwargs:
     muon_cls: muon
     muon_kwargs:
-      weight_decay: 0.1
+      weight_decay: 0.2
       momentum: 0.99
       nesterov: true
       adjust_lr_fn: match_rms_adamw

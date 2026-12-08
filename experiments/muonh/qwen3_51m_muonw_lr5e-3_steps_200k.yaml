@@ -44,7 +44,7 @@ training:
   grad_clip: 1.0
   checkpoint_dir: checkpoints/muonh/qwen3_51m_muonw_lr5e-3_steps_200k/
   checkpoint_every: 20000
-  eval_every: 100
+  eval_every: 500
   eval_steps: 100
 
 optimizer:
@@ -54,11 +54,10 @@ optimizer:
   lr_scheduler_kwargs:
     warmup_steps: 6000
     min_lr: 1e-5
-  lr_mult: {}
   optimizer_kwargs:
     muon_cls: muon
     muon_kwargs:
-      weight_decay: 0.1
+      weight_decay: 0.2
       momentum: 0.99
       nesterov: true
       adjust_lr_fn: match_rms_adamw

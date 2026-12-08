@@ -54,7 +54,6 @@ optimizer:
   lr_scheduler_kwargs:
     warmup_steps: 1500
     min_lr: 1e-5
-  lr_mult: {}
   optimizer_kwargs:
     muon_cls: muonc
     muon_kwargs:
