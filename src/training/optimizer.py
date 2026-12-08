@@ -648,9 +648,7 @@ def build_optimizer(
             (matched, is_no_decay, param_optimizer, use_corrected_weight_decay),
             [],
         )
-        group_params.append(
-            (param_name, param) if param_optimizer is AdamHOptimizer else param
-        )
+        group_params.append((param_name, param))
 
     muon_groups = []
     param_groups = []

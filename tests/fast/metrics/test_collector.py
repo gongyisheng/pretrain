@@ -272,10 +272,13 @@ def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_
     assert [step for step, _ in tracker.logger.logs] == [2, 4]
     # Step 2 applied lr=1/8, with sqrt(v_hat)=1.5. AMP skipped step 4.
     if log_effective_lr:
-        assert tracker.logger.logs[0][1]["lr/adam_eff_lr"] == 0.0625
+        assert tracker.logger.logs[0][1]["lr/eff_lr/adam/group_0/param_0"] == 0.0625
+        assert tracker.logger.logs[0][1]["lr/eff_lr_adam"] == 0.0625
     else:
-        assert "lr/adam_eff_lr" not in tracker.logger.logs[0][1]
-    assert "lr/adam_eff_lr" not in tracker.logger.logs[1][1]
+        assert "lr/eff_lr/adam/group_0/param_0" not in tracker.logger.logs[0][1]
+        assert "lr/eff_lr_adam" not in tracker.logger.logs[0][1]
+    assert "lr/eff_lr_adam" not in tracker.logger.logs[1][1]
+    assert not any(key.startswith("lr/eff_lr/") for key in tracker.logger.logs[1][1])
     assert ("lr/angular_lr/0" in tracker.logger.logs[0][1]) == log_angular_lr
     assert not any(key.startswith("lr/angular_lr") for key in tracker.logger.logs[1][1])
 

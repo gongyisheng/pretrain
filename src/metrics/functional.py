@@ -214,27 +214,31 @@ def compute_variance_norm(optimizer: torch.optim.Optimizer) -> float | None:
 def compute_effective_lr(
     optimizer: torch.optim.Optimizer | MuonAdamOptimizer,
 ) -> dict[str, float]:
-    """Return each optimizer's RMS effective LR across updated elements."""
+    """Return RMS effective LRs, using the median expert RMS for stacked weights."""
     if isinstance(optimizer, MuonAdamOptimizer):
         muon_rates = compute_effective_lr(optimizer.muon)
         adam_rates = compute_effective_lr(optimizer.adam)
         return muon_rates | adam_rates
     if isinstance(optimizer, torch.optim.Adam):
-        name = "adam_eff_lr"
+        family = "adam"
     elif isinstance(optimizer, LionOptimizer):
-        name = "lion_eff_lr"
+        family = "lion"
     elif isinstance(optimizer, MuonOptimizer):
-        name = "muon_eff_lr"
+        family = "muon"
     else:
         return {}
 
+    named_sizes = []
+    tensor_norms = []
     squared_norms = []
     count = 0
-    for group in optimizer.param_groups:
+    for group_idx, group in enumerate(optimizer.param_groups):
         lr = group["lr"]
-        for param in group["params"]:
+        param_names = group.get("param_names")
+        for param_idx, param in enumerate(group["params"]):
             state = optimizer.state.get(param)
-            if param.grad is None or not state or param.numel() == 0:
+            size = param.numel()
+            if param.grad is None or not state or size == 0:
                 continue
 
             if isinstance(optimizer, torch.optim.Adam):
@@ -274,21 +278,43 @@ def compute_effective_lr(
 
             if not isinstance(rates, torch.Tensor):
                 rates = torch.tensor(rates, dtype=torch.float64, device="cpu")
-            coordinates_per_rate = param.numel() // rates.numel()
-            norm = torch.linalg.vector_norm(rates, dtype=torch.float64)
-            squared_norms.append(norm.square() * coordinates_per_rate)
-            count += param.numel()
+            coordinates_per_rate = size // rates.numel()
+            if rates.ndim == 3:
+                expert_norms = torch.linalg.vector_norm(
+                    rates, dim=(-2, -1), dtype=torch.float64
+                )
+                norm = expert_norms.median()
+                rate_count = rates.shape[-2] * rates.shape[-1]
+                squared_norm = expert_norms.square().sum()
+            else:
+                norm = torch.linalg.vector_norm(rates, dtype=torch.float64)
+                rate_count = rates.numel()
+                squared_norm = norm.square()
+            name = (
+                param_names[param_idx].removeprefix("_orig_mod.")
+                if param_names is not None
+                else f"{family}/group_{group_idx}/param_{param_idx}"
+            )
+            named_sizes.append((name, rate_count))
+            tensor_norms.append(norm)
+            squared_norms.append(squared_norm * coordinates_per_rate)
+            count += size
 
     if not squared_norms:
         return {}
-    return {name: (torch.stack(squared_norms).sum() / count).sqrt().item()}
+    total = torch.stack(squared_norms).sum()
+    total_sum, *norms = torch.stack([total, *tensor_norms]).tolist()
+    metrics = {f"eff_lr_{family}": math.sqrt(total_sum / count)}
+    for (name, rate_count), norm in zip(named_sizes, norms, strict=True):
+        metrics[f"eff_lr/{name}"] = norm / math.sqrt(rate_count)
+    return metrics
 
 
 @torch.no_grad()
 def compute_angular_lr(
     model: torch.nn.Module, snapshot: list[torch.Tensor]
 ) -> dict[str, float]:
-    """Return the chord between unit weight directions for each matrix or expert."""
+    """Return each weight's directional chord, taking the median over valid experts."""
     names = []
     chords = []
     trainable = (
@@ -300,17 +326,15 @@ def compute_angular_lr(
         has_direction = after.any(dim=(-2, -1)) & before.any(dim=(-2, -1))
         delta = _unit_frobenius(after).sub_(_unit_frobenius(before))
         chord = torch.linalg.vector_norm(delta, dim=(-2, -1))
-        chords.append(chord.masked_fill_(~has_direction, math.nan).reshape(-1))
-        name = name.removeprefix("_orig_mod.")
-        if after.ndim == 2:
-            names.append(name)
-        else:
-            label = "expert" if after.ndim == 3 else "matrix"
-            names.extend(f"{name}/{label}_{i}" for i in range(chord.numel()))
+        chord.masked_fill_(~has_direction, math.nan)
+        if chord.ndim:
+            chord = chord.nanmedian()
+        chords.append(chord)
+        names.append(name.removeprefix("_orig_mod."))
 
     if not chords:
         return {}
-    values = torch.cat(chords).tolist()
+    values = torch.stack(chords).tolist()
     return {
         name: value
         for name, value in zip(names, values, strict=True)

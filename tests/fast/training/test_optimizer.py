@@ -502,6 +502,9 @@ def test_build_optimizer():
     model = build_model(cfg)
     optimizer = build_optimizer(model, cfg)
     assert isinstance(optimizer, LionOptimizer)
+    for group in optimizer.param_groups:
+        for name, param in zip(group["param_names"], group["params"], strict=True):
+            assert model.get_parameter(name) is param
     groups_by_param = {
         id(param): group
         for group in optimizer.param_groups
