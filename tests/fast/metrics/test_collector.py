@@ -16,6 +16,7 @@ from src.metrics.convert import apply_activation_monitoring
 from src.metrics.functional import compute_activation_norm
 from src.metrics.quant import QuantizationStats
 from src.model import build_model
+from src.training.optimizer import ConstantLRScheduler
 from src.utils.config import ModelConfig, TrainConfig
 
 
@@ -80,6 +81,7 @@ def _do_step(tracker, model, opt, scaler, step, loss=2.0, grad_norm=0.5):
     tracker.snapshot_pre_step(model, step, scaler)
     opt.step()
     tracker.on_train_step(
+        step=step,
         loss=loss,
         grad_norm=grad_norm,
         model=model,
@@ -111,7 +113,8 @@ def test_log_train_assembles_and_dispatches_on_cadence():
     assert d is not None
     assert d["train/loss"] == 2.0
     assert d["grad/norm/total"] == 0.5
-    assert d["optim/lr"] == pytest.approx(3e-4)  # read from optimizer
+    assert d["lr/scheduled"] == pytest.approx(3e-4)  # read from optimizer
+    assert "weight/srank/weight" in d and "weight/pr/weight" in d
     assert "perf/tokens_per_sec" in d and "perf/step_time_ms" in d
     assert "train/perplexity" in d  # pretrain
     # dispatched exactly once, at the given step
@@ -236,6 +239,92 @@ def test_step_norms_absent_when_disabled():
     assert "optim/momentum_norm" not in d
 
 
+@pytest.mark.parametrize("log_effective_lr", [True, False])
+@pytest.mark.parametrize("log_angular_lr", [True, False])
+def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_lr):
+    tracker, _ = _tracker(
+        _cfg(log_every=2, log_optimizer_step_norms=False, log_angular_lr=log_angular_lr)
+    )
+    if not log_effective_lr:
+        tracker.config.logging.log_effective_lr = False
+    weight = torch.nn.Parameter(torch.ones(1, 1))
+    model = torch.nn.ParameterList([weight])
+    optimizer = torch.optim.AdamW(
+        [{"params": [weight], "lr": 0.5, "max_lr": 1.0}],
+        betas=(0.5, 0.5),
+        eps=0.5,
+    )
+    scheduler = ConstantLRScheduler(optimizer, warmup_steps=8, max_lr=1.0)
+    scaler = torch.amp.GradScaler(weight.device.type, init_scale=4.0)
+
+    for step in range(4):
+        gradient = 1.5 if step < 3 else math.inf
+        scaler.scale(weight.sum() * gradient).backward()
+        scaler.unscale_(optimizer)
+        tracker.snapshot_pre_step(model, step, scaler)
+        scaler.step(optimizer)
+        scaler.update()
+        tracker.on_train_step(step, 1.0, gradient, model, optimizer, scaler)
+        optimizer.zero_grad(set_to_none=True)
+        tracker.log_train(step + 1, model, optimizer)
+        scheduler.step()
+
+    assert [step for step, _ in tracker.logger.logs] == [2, 4]
+    # Step 2 applied lr=1/8, with sqrt(v_hat)=1.5. AMP skipped step 4.
+    if log_effective_lr:
+        assert tracker.logger.logs[0][1]["lr/eff_lr/adam/group_0/param_0"] == 0.0625
+        assert tracker.logger.logs[0][1]["lr/eff_lr_adam"] == 0.0625
+    else:
+        assert "lr/eff_lr/adam/group_0/param_0" not in tracker.logger.logs[0][1]
+        assert "lr/eff_lr_adam" not in tracker.logger.logs[0][1]
+    assert "lr/eff_lr_adam" not in tracker.logger.logs[1][1]
+    assert not any(key.startswith("lr/eff_lr/") for key in tracker.logger.logs[1][1])
+    assert ("lr/angular_lr/0" in tracker.logger.logs[0][1]) == log_angular_lr
+    assert not any(key.startswith("lr/angular_lr") for key in tracker.logger.logs[1][1])
+
+
+@pytest.mark.parametrize("step_norms", [True, False])
+@pytest.mark.parametrize("angular_lr", [True, False])
+def test_metrics_collector_log_train_angular_lr(step_norms, angular_lr):
+    cfg = _cfg(log_every=1, log_optimizer_step_norms=step_norms)
+    if not angular_lr:
+        cfg.logging.log_angular_lr = False
+    tracker, _ = _tracker(cfg)
+    model = torch.nn.Module()
+    model.register_parameter("matrix", torch.nn.Parameter(torch.tensor([[3.0, 4.0]])))
+    model.register_parameter(
+        "grad_free", torch.nn.Parameter(torch.tensor([[3.0, 4.0]]))
+    )
+    for name in ("token_emb", "lm_head", "router", "ln_matrix"):
+        model.register_parameter(name, torch.nn.Parameter(torch.tensor([[3.0, 4.0]])))
+    model.register_parameter("bias", torch.nn.Parameter(torch.tensor([3.0, 4.0])))
+    model.register_parameter(
+        "frozen", torch.nn.Parameter(torch.tensor([[3.0, 4.0]]), requires_grad=False)
+    )
+    optimizer = torch.optim.SGD(model.parameters(), lr=1.0)
+    scaler = torch.amp.GradScaler(enabled=False)
+    for name, param in model.named_parameters():
+        if name == "matrix":
+            param.grad = torch.tensor([[3.0, -1.0]])
+        elif name != "grad_free" and param.requires_grad:
+            param.grad = torch.zeros_like(param)
+
+    tracker.snapshot_pre_step(model, step=0, scaler=scaler)
+    optimizer.step()
+    tracker.on_train_step(0, 1.0, 0.0, model, optimizer, scaler)
+    metrics = tracker.log_train(step=1, model=model, optimizer=optimizer)
+
+    assert ("optim/param_step_norm" in metrics) == step_norms
+    expected = {
+        "lr/angular_lr/matrix": math.sqrt(0.4),
+        "lr/angular_lr/grad_free": 0.0,
+    }
+    angular_metrics = {
+        k: v for k, v in metrics.items() if k.startswith("lr/angular_lr")
+    }
+    assert angular_metrics == pytest.approx(expected if angular_lr else {})
+
+
 def test_non_finite_loss_not_guarded_here():
     """The tracker no longer guards loss finiteness — it just caches it.
     (The trainer owns the RuntimeError guard.)"""
@@ -268,26 +357,6 @@ def test_weight_norms_prefixed_in_log_dict():
     _do_step(tracker, model, opt, scaler, step=0)
     d = tracker.log_train(step=1, model=model, optimizer=opt)
     assert "weight/norm/weight" in d and "weight/norm/bias" in d
-
-
-def test_grad_svd_metrics_prefixed_in_log_dict():
-    """Flag unset → on by default."""
-    tracker, _ = _tracker(_cfg(log_every=1))
-    model, opt, scaler = _linear_setup()
-    tracker.train_begin()
-    _do_step(tracker, model, opt, scaler, step=0)
-    d = tracker.log_train(step=1, model=model, optimizer=opt)
-    assert "grad/srank/weight" in d and "grad/pr/weight" in d
-    assert not any(k.startswith("grad/srank/bias") for k in d)  # 1D params skipped
-
-
-def test_grad_svd_metrics_not_logged_when_flag_off():
-    tracker, _ = _tracker(_cfg(log_every=1, log_grad_svd_metrics=False))
-    model, opt, scaler = _linear_setup()
-    tracker.train_begin()
-    _do_step(tracker, model, opt, scaler, step=0)
-    d = tracker.log_train(step=1, model=model, optimizer=opt)
-    assert not any(k.startswith("grad/srank/") or k.startswith("grad/pr/") for k in d)
 
 
 def test_weight_norms_absent_when_disabled():
@@ -473,6 +542,7 @@ def _moe_on_step(tracker, model, opt, step):
     scaler = torch.amp.GradScaler(enabled=False)
     tracker.snapshot_pre_step(model, step, scaler)
     tracker.on_train_step(
+        step=step,
         loss=2.0,
         grad_norm=0.5,
         model=model,

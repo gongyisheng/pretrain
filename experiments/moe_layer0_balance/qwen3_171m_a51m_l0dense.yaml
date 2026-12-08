@@ -54,6 +54,10 @@ training:
 optimizer:
   optimizer_cls: muonadam
   lr: 1e-3
+  lr_scheduler_cls: cosine_decay
+  lr_scheduler_kwargs:
+    warmup_steps: 1500
+    min_lr: 1e-4
   optimizer_kwargs:
     adam_cls: adamw
     adam_kwargs:
@@ -68,10 +72,6 @@ optimizer:
       nesterov: true
       adjust_lr_fn: match_rms_adamw
       eps: 1e-8
-scheduler:
-  name: cosine
-  warmup_steps: 1500
-  min_lr: 1e-4
 logging:
   wandb_project: pretrain-moe-layer0-balance
   wandb_run_name: qwen3-171m-a51m-l0dense

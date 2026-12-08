@@ -29,6 +29,7 @@ from src.training.optimizer import (
 _MIXED_PRECISION = frozenset({"no", "bf16", "fp16"})
 _DEVICES = frozenset({"auto", "cuda", "cpu"})
 _SCALE_DTYPES = frozenset({"fp32", "fp8_e8m0", "fp8_e4m3"})
+_BOOL_WORDS = {"true": True, "yes": True, "false": False, "no": False}
 INIT_METHODS = frozenset({"fixed", "lecun", "xavier", "kaiming"})
 INIT_DISTRIBUTIONS = frozenset({"normal", "uniform"})
 
@@ -618,6 +619,8 @@ class OptimizerConfig:
     optimizer_cls: str = "adamw"  # "adamw" | "adamc" | "adamh" | "lion" | "muonadam"
     lr: float = 5e-4
     lr_mult: Dict[str, float] = field(default_factory=lambda: {"lm_head": 1.0})
+    lr_scheduler_cls: str = "cosine_decay"
+    lr_scheduler_kwargs: dict = field(default_factory=dict)
     optimizer_kwargs: dict = field(default_factory=dict)
 
     def _post_init_adam(self, adam_cls: str, kwargs: dict) -> None:
@@ -646,6 +649,16 @@ class OptimizerConfig:
 
     def __post_init__(self):
         _check_value("optimizer_cls", self.optimizer_cls, OPTIMIZER_REGISTRY)
+        _check_value("lr_scheduler_cls", self.lr_scheduler_cls, SCHEDULER_REGISTRY)
+        if type(self.lr) not in (int, float) or not 0 < self.lr < math.inf:
+            raise ValueError("optimizer.lr must be finite and positive")
+        schedule = self.lr_scheduler_kwargs
+        _check_type("lr_scheduler_kwargs", schedule, dict)
+        schedule.setdefault("warmup_steps", 100)
+        if self.lr_scheduler_cls in ("cosine_decay", "constant_decay"):
+            min_lr = schedule.setdefault("min_lr", 1e-5)
+            if type(min_lr) not in (int, float) or not 0 <= min_lr <= self.lr:
+                raise ValueError("min_lr must be between zero and optimizer.lr")
         kwargs = self.optimizer_kwargs
         if self.optimizer_cls in ADAM_OPTIMIZER_REGISTRY:
             self._post_init_adam(self.optimizer_cls, kwargs)
@@ -669,16 +682,6 @@ class OptimizerConfig:
 
 
 @dataclass
-class SchedulerConfig:
-    name: str = "cosine"
-    warmup_steps: int = 100
-    min_lr: float = 5e-5
-
-    def __post_init__(self):
-        _check_value("scheduler", self.name, SCHEDULER_REGISTRY)
-
-
-@dataclass
 class LoggingConfig:
     wandb_project: str = "pretrain"
     wandb_run_name: str = ""
@@ -687,10 +690,11 @@ class LoggingConfig:
     log_grad_norms: bool = True
     log_weight_norms: bool = True
     log_activation_norms: bool = True
-    log_grad_svd_metrics: bool = True
     log_weight_svd_metrics: bool = True
     log_optimizer_step_norms: bool = True
     log_quant_metrics: bool = True
+    log_effective_lr: bool = True
+    log_angular_lr: bool = True
 
 
 @dataclass
@@ -706,7 +710,6 @@ class TrainConfig:
         default_factory=TokenizerTrainingConfig
     )
     optimizer: OptimizerConfig = field(default_factory=OptimizerConfig)
-    scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
     def __post_init__(self):
@@ -737,38 +740,43 @@ class TrainConfig:
         return asdict(self)
 
 
-def _apply_overrides(config: TrainConfig, overrides: List[str]):
+def _apply_overrides(raw: dict, overrides: List[str]):
     for override in overrides:
         key, value = override.split("=", 1)
-        parts = key.split(".")
-        obj = config
-        for part in parts[:-1]:
-            obj = obj[part] if isinstance(obj, dict) else getattr(obj, part)
-        field_name = parts[-1]
-        current = (
-            obj.get(field_name) if isinstance(obj, dict) else getattr(obj, field_name)
-        )
-        if value.lower() in ("null", "~"):
+        *parents, name = key.split(".")
+        target = raw
+        fields = TrainConfig.__dataclass_fields__
+        for part in parents:
+            if fields:
+                field = fields[part]
+                fields = getattr(field.type, "__dataclass_fields__", None)
+                if not fields and part not in target:
+                    target[part] = field.default_factory()
+            elif key.startswith("quantization.dtype.") and isinstance(
+                target.get(part), str
+            ):
+                # A tensor-wide dtype supplies the default for each GEMM.
+                target[part] = dict.fromkeys(GEMM_OPS_BY_TENSOR[part], target[part])
+            target = target.setdefault(part, {})
+
+        current = fields[name].default if fields else target.get(name)
+        literal = value.lower()
+        if literal in ("null", "~"):
             value = None
         elif isinstance(current, bool):
-            value = value.lower() in ("true", "1", "yes")
-        elif isinstance(current, int):
-            value = int(value)
-        elif isinstance(current, float):
-            value = float(value)
+            value = literal in ("true", "1", "yes")
+        elif isinstance(current, (int, float)):
+            value = type(current)(value)
         elif current is None:
-            # Optional field: try int, then float, then leave as string
-            try:
-                value = int(value)
-            except ValueError:
+            for numeric_type in (int, float):
                 try:
-                    value = float(value)
+                    value = numeric_type(value)
+                    break
                 except ValueError:
-                    pass
-        if isinstance(obj, dict):
-            obj[field_name] = value
-        else:
-            setattr(obj, field_name, value)
+                    continue
+            else:
+                value = _BOOL_WORDS.get(literal, value)
+        target[name] = value
 
 
 def _coerce_types(dc_class, raw_dict: dict) -> dict:
@@ -811,7 +819,23 @@ def load_config(path: str, overrides: Optional[List[str]] = None) -> TrainConfig
     with open(path) as f:
         raw = yaml.safe_load(f)
 
-    config = TrainConfig(
+    if overrides:
+        _apply_overrides(raw, overrides)
+    model = raw.get("model", {})
+    for section in (
+        model,
+        *(model.get("attn") or ()),
+        *(model.get("mlp") or ()),
+        raw.get("tokenizer_training", {}),
+        raw.get("optimizer", {}),
+    ):
+        if not isinstance(section, dict):
+            continue
+        for name, kwargs in section.items():
+            if name.endswith("_kwargs") and isinstance(kwargs, dict):
+                _coerce_kwargs(kwargs)
+
+    return TrainConfig(
         task=raw.get("task", "pretrain"),
         max_seq_len=raw.get("max_seq_len", 1024),
         seed=raw.get("seed", 42),
@@ -829,26 +853,5 @@ def load_config(path: str, overrides: Optional[List[str]] = None) -> TrainConfig
         optimizer=OptimizerConfig(
             **_coerce_types(OptimizerConfig, raw.get("optimizer", {}))
         ),
-        scheduler=SchedulerConfig(
-            **_coerce_types(SchedulerConfig, raw.get("scheduler", {}))
-        ),
         logging=LoggingConfig(**_coerce_types(LoggingConfig, raw.get("logging", {}))),
     )
-
-    for kw in (
-        config.model.norm_kwargs,
-        config.model.pos_emb_kwargs,
-        config.model.residual_kwargs,
-        config.tokenizer_training.method_kwargs,
-        config.optimizer.optimizer_kwargs,
-    ):
-        _coerce_kwargs(kw)
-    for item in config.model.attn:
-        _coerce_kwargs(item["attn_kwargs"])
-    for item in config.model.mlp:
-        _coerce_kwargs(item["mlp_kwargs"])
-    if overrides:
-        _apply_overrides(config, overrides)
-        config.model._validate_init()
-
-    return config

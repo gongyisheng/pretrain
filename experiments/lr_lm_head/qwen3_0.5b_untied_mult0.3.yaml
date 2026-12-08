@@ -38,6 +38,10 @@ training:
 optimizer:
   optimizer_cls: adamw
   lr: 3e-4
+  lr_scheduler_cls: cosine_decay
+  lr_scheduler_kwargs:
+    warmup_steps: 1500
+    min_lr: 3e-5
   lr_mult:
     lm_head: 0.3
   optimizer_kwargs:
@@ -46,10 +50,6 @@ optimizer:
     - 0.9
     - 0.95
     eps: 1e-8
-scheduler:
-  name: cosine
-  warmup_steps: 1500
-  min_lr: 3e-5
 logging:
   wandb_project: pretrain-lm-head-lr
   wandb_run_name: qwen3-0.5b-untied-mult0.3

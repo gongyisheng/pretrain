@@ -54,7 +54,7 @@ class AdamHOptimizer(torch.optim.Adam):
         super().add_param_group(param_group)
         param_names = param_group.get("param_names")
         if all(
-            _is_hyperball_param(
+            is_hyperball_param(
                 param_names[index] if param_names is not None else "", param
             )
             for index, param in enumerate(param_group["params"])
@@ -80,7 +80,6 @@ class AdamHOptimizer(torch.optim.Adam):
                 if param.grad.layout != torch.strided:
                     raise RuntimeError("AdamH does not support sparse gradients")
                 name = param_names[index] if param_names is not None else ""
-                is_hyperball_param = _is_hyperball_param(name, param)
                 # Keep moments and projection arithmetic at least float32.
                 dtype = torch.promote_types(param.dtype, torch.float32)
                 state = self.state[param]
@@ -88,7 +87,7 @@ class AdamHOptimizer(torch.optim.Adam):
                     state["step"] = 0
                     state["exp_avg"] = torch.zeros_like(param, dtype=dtype)
                     state["exp_avg_sq"] = torch.zeros_like(param, dtype=dtype)
-                if "radius" not in state and is_hyperball_param:
+                if "radius" not in state and is_hyperball_param(name, param):
                     state["radius"] = torch.linalg.vector_norm(
                         param, dim=(-2, -1), keepdim=True, dtype=dtype
                     )
@@ -102,9 +101,7 @@ class AdamHOptimizer(torch.optim.Adam):
                 step = state["step"]
                 bias_correction = 1 - beta1**step
                 denom = exp_avg_sq.sqrt().div_(math.sqrt(1 - beta2**step)).add_(eps)
-                if eps == 0.0:
-                    denom.masked_fill_(denom == 0, 1.0)
-                if not is_hyperball_param:
+                if not is_hyperball_param(name, param):
                     weight = param.to(dtype=dtype)
                     if weight_decay != 0.0:
                         weight.mul_(1 - lr * weight_decay)
@@ -237,7 +234,7 @@ def _is_muon_param(name: str, param: torch.nn.Parameter) -> bool:
     )
 
 
-def _is_hyperball_param(name: str, param: torch.nn.Parameter) -> bool:
+def is_hyperball_param(name: str, param: torch.nn.Parameter) -> bool:
     return _is_muon_param(name, param) and "ln" not in name and "bias" not in name
 
 
@@ -251,7 +248,9 @@ def _is_corrected_weight_decay_param(name: str, param: torch.nn.Parameter) -> bo
     return param.ndim >= 2 and "emb" not in name and "lm_head" not in name
 
 
-def _adjust_lr(lr: float, adjust_lr_fn: str | None, dim_out: int, dim_in: int) -> float:
+def adjust_muon_lr(
+    lr: float, adjust_lr_fn: str | None, dim_out: int, dim_in: int
+) -> float:
     """Scale Muon's learning rate by matrix shape."""
     if adjust_lr_fn is None or adjust_lr_fn == "original":
         ratio = math.sqrt(max(1, dim_out / dim_in))
@@ -371,7 +370,7 @@ class MuonOptimizer(torch.optim.Optimizer):
                     group["eps"],
                 )
 
-                adjusted_lr = _adjust_lr(
+                adjusted_lr = adjust_muon_lr(
                     lr, group["adjust_lr_fn"], shape[-2], shape[-1]
                 )
                 torch._foreach_mul_(params, 1 - lr * wd)
@@ -435,7 +434,7 @@ class MuonHOptimizer(MuonOptimizer):
         super().add_param_group(param_group)
         param_names = param_group.get("param_names")
         if all(
-            _is_hyperball_param(
+            is_hyperball_param(
                 param_names[index] if param_names is not None else "", param
             )
             for index, param in enumerate(param_group["params"])
@@ -539,8 +538,8 @@ class MuonAdamOptimizer:
         if adam_optimizer_cls is None:
             raise ValueError(f"unknown Adam companion: {adam_cls!r}")
         if muon_groups or adam_groups:
-            muon_groups = muon_groups or [{"params": []}]
-            adam_groups = adam_groups or [{"params": []}]
+            muon_groups = muon_groups or [{"params": [], "max_lr": lr}]
+            adam_groups = adam_groups or [{"params": [], "max_lr": lr}]
         self.muon_cls = muon_cls
         muon_kwargs = {} if muon_kwargs is None else muon_kwargs
         self.muon = muon_optimizer_cls(muon_groups, lr=lr, **muon_kwargs)
@@ -621,7 +620,6 @@ def build_optimizer(
         muon_optimizer = None
         default_optimizer = OPTIMIZER_REGISTRY[optimizer_name]
     corrected_optimizers = (AdamCOptimizer, MuonCOptimizer)
-    hyperball_optimizers = (AdamHOptimizer, MuonHOptimizer)
     patterns = [(re.compile(k), k) for k in config.optimizer.lr_mult.keys()]
     groups: dict = {}
 
@@ -635,7 +633,7 @@ def build_optimizer(
                 break
         is_no_decay = param.ndim < 2 or "ln" in param_name or "bias" in param_name
         if muon_optimizer is MuonHOptimizer:
-            use_muon = _is_hyperball_param(param_name, param)
+            use_muon = is_hyperball_param(param_name, param)
         elif muon_name == "muons":
             use_muon = _is_muons_param(param)
         else:
@@ -650,9 +648,7 @@ def build_optimizer(
             (matched, is_no_decay, param_optimizer, use_corrected_weight_decay),
             [],
         )
-        group_params.append(
-            (param_name, param) if param_optimizer is AdamHOptimizer else param
-        )
+        group_params.append((param_name, param))
 
     muon_groups = []
     param_groups = []
@@ -662,18 +658,16 @@ def build_optimizer(
         group_optimizer,
         use_corrected_weight_decay,
     ), params in groups.items():
-        mult = config.optimizer.lr_mult.get(matched, 1.0) if matched else 1.0
+        mult = config.optimizer.lr_mult.get(matched, 1.0)
+        peak_lr = config.optimizer.lr * mult
         group = {
             "params": params,
-            "lr_mult": mult,
+            "lr": peak_lr,
+            "max_lr": peak_lr,
             "use_corrected_weight_decay": use_corrected_weight_decay,
         }
         if is_no_decay:
             group["weight_decay"] = 0.0
-        if group_optimizer in (*corrected_optimizers, *hyperball_optimizers):
-            group["lr"] = config.optimizer.lr * mult
-        if group_optimizer in corrected_optimizers:
-            group["max_lr"] = group["lr"]
         if group_optimizer is muon_optimizer:
             muon_groups.append(group)
         else:
@@ -692,8 +686,8 @@ def build_optimizer(
     return default_optimizer(param_groups, lr=config.optimizer.lr, **kwargs)
 
 
-class CosineWarmupScheduler:
-    """Linear warmup followed by cosine decay to min_lr."""
+class DecayScheduler:
+    """Linear warmup followed by decay to min_lr at max_steps."""
 
     def __init__(
         self, optimizer, warmup_steps: int, max_steps: int, min_lr: float, max_lr: float
@@ -707,21 +701,23 @@ class CosineWarmupScheduler:
 
     def step(self):
         self.current_step += 1
-        lr = self.get_lr()
-        for pg in self.optimizer.param_groups:
-            pg["lr"] = lr * pg.get("lr_mult", 1.0)
+        fraction = self.get_lr() / self.max_lr
+        for group in self.optimizer.param_groups:
+            group["lr"] = group["max_lr"] * fraction
 
     def get_lr(self):
-        if self.current_step < self.warmup_steps:
-            return self.max_lr * self.current_step / self.warmup_steps
         if self.current_step >= self.max_steps:
             return self.min_lr
+        if self.current_step < self.warmup_steps:
+            return self.max_lr * self.current_step / self.warmup_steps
         progress = (self.current_step - self.warmup_steps) / (
             self.max_steps - self.warmup_steps
         )
-        return self.min_lr + 0.5 * (self.max_lr - self.min_lr) * (
-            1 + math.cos(math.pi * progress)
-        )
+        fraction = self._decay_fraction(progress)
+        return self.min_lr + (self.max_lr - self.min_lr) * fraction
+
+    def _decay_fraction(self, progress):
+        raise NotImplementedError
 
     def state_dict(self):
         return {
@@ -740,7 +736,21 @@ class CosineWarmupScheduler:
         self.max_lr = state_dict.get("max_lr", self.max_lr)
 
 
-class ConstantWarmupScheduler:
+class CosineDecayScheduler(DecayScheduler):
+    """Linear warmup followed by cosine decay to min_lr."""
+
+    def _decay_fraction(self, progress):
+        return 0.5 * (1 + math.cos(math.pi * progress))
+
+
+class ConstantDecayScheduler(DecayScheduler):
+    """Linear warmup followed by a fixed LR decrement per step to min_lr."""
+
+    def _decay_fraction(self, progress):
+        return 1 - progress
+
+
+class ConstantLRScheduler:
     """Linear warmup from 0 to max_lr over `warmup_steps`, then constant at max_lr."""
 
     def __init__(self, optimizer, warmup_steps: int, max_lr: float):
@@ -751,9 +761,9 @@ class ConstantWarmupScheduler:
 
     def step(self):
         self.current_step += 1
-        lr = self.get_lr()
-        for pg in self.optimizer.param_groups:
-            pg["lr"] = lr * pg.get("lr_mult", 1.0)
+        fraction = self.get_lr() / self.max_lr
+        for group in self.optimizer.param_groups:
+            group["lr"] = group["max_lr"] * fraction
 
     def get_lr(self):
         if self.warmup_steps > 0 and self.current_step < self.warmup_steps:
@@ -774,28 +784,21 @@ class ConstantWarmupScheduler:
 
 
 SCHEDULER_REGISTRY = {
-    "cosine": CosineWarmupScheduler,
-    "constant": ConstantWarmupScheduler,
+    "cosine_decay": CosineDecayScheduler,
+    "constant": ConstantLRScheduler,
+    "constant_decay": ConstantDecayScheduler,
 }
 
 
 def build_scheduler(optimizer, config: "TrainConfig"):
     """Build the configured learning-rate scheduler."""
-    name = config.scheduler.name
-    if name not in SCHEDULER_REGISTRY:
+    name = config.optimizer.lr_scheduler_cls
+    scheduler_cls = SCHEDULER_REGISTRY.get(name)
+    if scheduler_cls is None:
         raise ValueError(
             f"unknown scheduler: {name!r}; expected one of {sorted(SCHEDULER_REGISTRY)}"
         )
-    if name == "cosine":
-        return CosineWarmupScheduler(
-            optimizer=optimizer,
-            warmup_steps=config.scheduler.warmup_steps,
-            max_steps=config.training.max_steps,
-            min_lr=config.scheduler.min_lr,
-            max_lr=config.optimizer.lr,
-        )
-    return ConstantWarmupScheduler(
-        optimizer=optimizer,
-        warmup_steps=config.scheduler.warmup_steps,
-        max_lr=config.optimizer.lr,
-    )
+    kwargs = config.optimizer.lr_scheduler_kwargs
+    if issubclass(scheduler_cls, DecayScheduler):
+        kwargs = dict(max_steps=config.training.max_steps, **kwargs)
+    return scheduler_cls(optimizer, max_lr=config.optimizer.lr, **kwargs)

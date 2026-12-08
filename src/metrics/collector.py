@@ -72,6 +72,8 @@ class MetricsCollector:
         self._loss_scale = 1.0
         self._last_aux_loss: float | None = None
         self._param_snapshot: list[torch.Tensor] | None = None
+        self._effective_lr: dict[str, float] = {}
+        self._angular_lr: dict[str, float] = {}
         self._scale_before = 1.0
         self._param_step_norm: float | None = None
         self._momentum_norm: float | None = None
@@ -127,6 +129,8 @@ class MetricsCollector:
         """
         self._t_last_log = time.time()
         self._tokens_since_log = 0
+        self._effective_lr.clear()
+        self._angular_lr.clear()
         self._param_step_norm = None
         self._momentum_norm = None
         self._variance_norm = None
@@ -135,8 +139,10 @@ class MetricsCollector:
     def snapshot_pre_step(
         self, model: torch.nn.Module, step: int, scaler: torch.amp.GradScaler
     ) -> None:
-        log_every = self.config.logging.log_every
-        if self.config.logging.log_optimizer_step_norms and (step + 1) % log_every == 0:
+        logging = self.config.logging
+        if (step + 1) % logging.log_every == 0 and (
+            logging.log_optimizer_step_norms or logging.log_angular_lr
+        ):
             self._param_snapshot = metric_utils.snapshot_params(model)
         else:
             self._param_snapshot = None
@@ -154,6 +160,7 @@ class MetricsCollector:
 
     def on_train_step(
         self,
+        step: int,
         loss: float,
         grad_norm: float,
         model: torch.nn.Module,
@@ -161,34 +168,43 @@ class MetricsCollector:
         scaler: torch.amp.GradScaler,
         aux_loss: torch.Tensor | None = None,
     ) -> None:
-        """
-        Update window counters and cache the values log_train needs.
-        """
+        """Record the completed step and cache optimizer diagnostics for logging."""
         self._last_loss = loss
+        self._last_aux_loss = aux_loss.item() if aux_loss is not None else None
         self._last_grad_norm = grad_norm
         self._loss_scale = scaler.get_scale() if scaler.is_enabled() else 1.0
-        self._last_aux_loss = aux_loss.item() if aux_loss is not None else None
+        if self.is_moe:
+            self._moe_expert_load = [
+                meta["expert_load"].clone() for meta in model.forward_meta()
+            ]
 
+        step_skipped = self._loss_scale < self._scale_before
+        if step_skipped:
+            self._skipped_steps += 1
         if grad_norm > self.config.training.grad_clip:
             self._grad_clip_steps += 1
         self._steps_since_log += 1
         self._tokens_since_log += self.tokens_per_step
         self.total_tokens += self.tokens_per_step
-        if scaler.is_enabled() and scaler.get_scale() < self._scale_before:
-            self._skipped_steps += 1
 
-        if self._param_snapshot is not None:
+        logging = self.config.logging
+        snapshot = self._param_snapshot
+        self._param_snapshot = None
+        if logging.log_optimizer_step_norms and snapshot is not None:
             self._param_step_norm = metric_utils.compute_param_step_norm(
-                model, self._param_snapshot
+                model, snapshot
             )
             self._momentum_norm = metric_utils.compute_momentum_norm(optimizer)
             self._variance_norm = metric_utils.compute_variance_norm(optimizer)
-            self._param_snapshot = None
 
-        if self.is_moe:
-            self._moe_expert_load = [
-                meta["expert_load"].clone() for meta in model.forward_meta()
-            ]
+        self._effective_lr.clear()
+        self._angular_lr.clear()
+        if step_skipped or (step + 1) % logging.log_every != 0:
+            return
+        if logging.log_effective_lr:
+            self._effective_lr = metric_utils.compute_effective_lr(optimizer)
+        if logging.log_angular_lr and snapshot is not None:
+            self._angular_lr = metric_utils.compute_angular_lr(model, snapshot)
 
     def log_train(
         self,
@@ -218,8 +234,9 @@ class MetricsCollector:
             "train/loss": loss,
             "train/flops": self._flops_per_token * self.total_tokens,
             "train/total_tokens": self.total_tokens,
+            # lr
+            "lr/scheduled": lr,
             # optim
-            "optim/lr": lr,
             "optim/grad_clip_ratio": self._grad_clip_steps
             / max(self._steps_since_log, 1),
             "optim/loss_scale": self._loss_scale,
@@ -267,17 +284,17 @@ class MetricsCollector:
             d["optim/momentum_norm"] = self._momentum_norm
         if self._variance_norm is not None:
             d["optim/variance_norm"] = self._variance_norm
+        if self._effective_lr:
+            for name, value in self._effective_lr.items():
+                d[f"lr/{name}"] = value
+        if self._angular_lr:
+            for name, value in self._angular_lr.items():
+                d[f"lr/angular_lr/{name}"] = value
 
         # Per-layer gradient norms (grads still live: zero_grad runs next step)
         if self.config.logging.log_grad_norms:
             for name, norm in metric_utils.compute_grad_norms(model).items():
                 d[f"grad/norm/{name}"] = norm
-
-        # Per-2D/3D-gradient spectral metrics (srank/pr), same live-grad window
-        if self.config.logging.log_grad_svd_metrics:
-            for name, m in metric_utils.compute_grad_svd_metrics(model).items():
-                for metric, val in m.items():
-                    d[f"grad/{metric}/{name}"] = val
 
         # Per-parameter weight norms
         if self.config.logging.log_weight_norms:

@@ -8,12 +8,11 @@ Organized in source-file order:
 """
 
 import copy
-import math
 
 import pytest
 import torch
 
-from src.utils.config import TrainConfig, ModelConfig, OptimizerConfig, SchedulerConfig
+from src.utils.config import TrainConfig, ModelConfig, OptimizerConfig
 from src.model import build_model
 from src.training.optimizer import (
     AdamCOptimizer,
@@ -26,8 +25,9 @@ from src.training.optimizer import (
     MuonAdamOptimizer,
     build_optimizer,
     build_scheduler,
-    ConstantWarmupScheduler,
-    CosineWarmupScheduler,
+    ConstantDecayScheduler,
+    ConstantLRScheduler,
+    CosineDecayScheduler,
 )
 
 MUON_CLASSES = ["muon", "muonc", "muons", "muonh"]
@@ -63,24 +63,16 @@ def _make_cfg(
         optimizer_cls,
         lr=1e-3,
         lr_mult=lr_mult if lr_mult is not None else {"lm_head": 1.0},
+        lr_scheduler_cls="cosine_decay",
+        lr_scheduler_kwargs={"warmup_steps": 10, "min_lr": 1e-4},
     )
-    cfg.scheduler = SchedulerConfig(warmup_steps=10, min_lr=1e-4)
     cfg.training.max_steps = 100
     return cfg
 
 
-def _group_by_mult(opt):
-    """Map lr_mult -> total parameter count across groups with that mult."""
-    out = {}
-    for pg in opt.param_groups:
-        out.setdefault(pg["lr_mult"], 0)
-        out[pg["lr_mult"]] += len(pg["params"])
-    return out
-
-
-def _dummy_optimizer():
+def _dummy_optimizer(max_lr: float):
     p = torch.nn.Parameter(torch.zeros(4))
-    return torch.optim.SGD([p], lr=1.0)
+    return torch.optim.SGD([{"params": [p], "lr": max_lr, "max_lr": max_lr}])
 
 
 # --------------------------------------------------------------------------- #
@@ -380,13 +372,13 @@ def test_build_optimizer_adamc_corrects_moe_weights():
     ]
 
 
-def test_default_lr_mult_produces_two_groups_untied():
+def test_default_lr_mult_resolves_group_rates_untied():
     """Default {lm_head: 1.0} with untied: all params effectively at mult=1.0."""
     cfg = _make_cfg(tie=False)
     model = build_model(cfg)
     opt = build_optimizer(model, cfg)
-    mults = _group_by_mult(opt)
-    assert set(mults.keys()) == {1.0}
+    assert all(group["lr"] == cfg.optimizer.lr for group in opt.param_groups)
+    assert all(group["max_lr"] == group["lr"] for group in opt.param_groups)
     total = sum(len(pg["params"]) for pg in opt.param_groups)
     assert total == sum(1 for p in model.parameters() if p.requires_grad)
 
@@ -396,7 +388,9 @@ def test_lm_head_mult_untied_creates_lm_head_group():
     model = build_model(cfg)
     opt = build_optimizer(model, cfg)
 
-    lm_head_groups = [pg for pg in opt.param_groups if pg["lr_mult"] == 0.3]
+    lm_head_groups = [
+        pg for pg in opt.param_groups if pg["lr"] == 0.3 * cfg.optimizer.lr
+    ]
     assert len(lm_head_groups) == 1
     assert len(lm_head_groups[0]["params"]) == 1  # only lm_head.weight
 
@@ -416,7 +410,7 @@ def test_lm_head_mult_tied_is_noop():
 
     # No group should have mult=0.3 since no param name contains 'lm_head'
     # when the param is enumerated under token_emb.weight.
-    assert all(pg["lr_mult"] == 1.0 for pg in opt.param_groups)
+    assert all(pg["lr"] == cfg.optimizer.lr for pg in opt.param_groups)
 
 
 def test_regex_pattern_matches_multiple_params():
@@ -428,7 +422,7 @@ def test_regex_pattern_matches_multiple_params():
     model = build_model(cfg)
     opt = build_optimizer(model, cfg)
 
-    bias_groups = [pg for pg in opt.param_groups if pg["lr_mult"] == 0.5]
+    bias_groups = [pg for pg in opt.param_groups if pg["lr"] == 0.5 * cfg.optimizer.lr]
     assert len(bias_groups) >= 1
     bias_params = [p for pg in bias_groups for p in pg["params"]]
 
@@ -446,9 +440,12 @@ def test_first_pattern_wins_on_overlap():
     opt = build_optimizer(model, cfg)
 
     # lm_head.weight should match 'lm_head' (first), not 'head'.
-    mults = _group_by_mult(opt)
-    assert 0.3 in mults
-    assert mults[0.3] == 1  # just lm_head.weight
+    matched = [
+        group for group in opt.param_groups if group["lr"] == 0.3 * cfg.optimizer.lr
+    ]
+    assert len(matched) == 1
+    assert len(matched[0]["params"]) == 1
+    assert matched[0]["params"][0] is model.lm_head.weight
 
 
 def test_unmatched_params_get_default_mult():
@@ -456,8 +453,10 @@ def test_unmatched_params_get_default_mult():
     model = build_model(cfg)
     opt = build_optimizer(model, cfg)
 
-    default_groups = [pg for pg in opt.param_groups if pg["lr_mult"] == 1.0]
-    lm_head_groups = [pg for pg in opt.param_groups if pg["lr_mult"] == 0.3]
+    default_groups = [pg for pg in opt.param_groups if pg["lr"] == cfg.optimizer.lr]
+    lm_head_groups = [
+        pg for pg in opt.param_groups if pg["lr"] == 0.3 * cfg.optimizer.lr
+    ]
 
     n_default = sum(len(pg["params"]) for pg in default_groups)
     n_lm_head = sum(len(pg["params"]) for pg in lm_head_groups)
@@ -471,7 +470,7 @@ def test_standard_decay_rule_within_matched_group():
     model = build_model(cfg)
     opt = build_optimizer(model, cfg)
 
-    matched = [pg for pg in opt.param_groups if pg["lr_mult"] == 2.0]
+    matched = [pg for pg in opt.param_groups if pg["lr"] == 2.0 * cfg.optimizer.lr]
     assert len(matched) == 2  # one decay group, one no_decay group
     wds = {pg["weight_decay"] for pg in matched}
     assert wds == {0.0, 0.1}
@@ -503,6 +502,9 @@ def test_build_optimizer():
     model = build_model(cfg)
     optimizer = build_optimizer(model, cfg)
     assert isinstance(optimizer, LionOptimizer)
+    for group in optimizer.param_groups:
+        for name, param in zip(group["param_names"], group["params"], strict=True):
+            assert model.get_parameter(name) is param
     groups_by_param = {
         id(param): group
         for group in optimizer.param_groups
@@ -618,8 +620,6 @@ def test_build_optimizer_muonadam_groups(muon_cls, adam_cls, lr_mult, tie):
     )
     if adam_cls == "adamh":
         assert type(opt.adam) is AdamHOptimizer
-        for group in opt.adam.param_groups:
-            assert group["lr"] == cfg.optimizer.lr * group["lr_mult"]
     else:
         assert type(opt.adam) is (
             AdamWOptimizer if adam_cls == "adamw" else AdamCOptimizer
@@ -644,6 +644,8 @@ def test_build_optimizer_muonadam_groups(muon_cls, adam_cls, lr_mult, tie):
     q_proj = params["blocks.0.attn.q_proj.weight"]
     router = params["blocks.0.mlp.router.gate.weight"]
     assert id(q_proj) in muon_ids
+    assert groups_by_param[id(q_proj)]["lr"] == cfg.optimizer.lr * lr_mult
+    assert groups_by_param[id(q_proj)]["max_lr"] == cfg.optimizer.lr * lr_mult
     for projection in ("gate_proj", "up_proj"):
         shared = params[f"blocks.0.mlp.shared_expert.{projection}.weight"]
         assert id(shared) in muon_ids
@@ -706,7 +708,6 @@ def test_build_optimizer_muonadam_groups(muon_cls, adam_cls, lr_mult, tie):
         for group in opt.muon.param_groups:
             assert group["weight_decay"] == 0.0
             assert group["adjust_lr_fn"] is None
-            assert group["lr"] == cfg.optimizer.lr * group["lr_mult"]
         if lr_mult == 0.0:
             before = q_proj.detach().clone()
             q_proj.grad = torch.ones_like(q_proj)
@@ -715,11 +716,15 @@ def test_build_optimizer_muonadam_groups(muon_cls, adam_cls, lr_mult, tie):
 
     for group in opt.param_groups:
         assert "use_muon" not in group
-        if group["use_corrected_weight_decay"]:
-            assert group["lr"] == cfg.optimizer.lr * group["lr_mult"]
-            assert group["max_lr"] == cfg.optimizer.lr * group["lr_mult"]
+        assert group["lr"] == group["max_lr"]
 
     build_scheduler(opt, cfg).step()
+    assert groups_by_param[id(q_proj)]["lr"] == pytest.approx(
+        cfg.optimizer.lr * lr_mult / cfg.optimizer.lr_scheduler_kwargs["warmup_steps"]
+    )
+    assert groups_by_param[id(model.lm_head.weight)]["lr"] == pytest.approx(
+        cfg.optimizer.lr / cfg.optimizer.lr_scheduler_kwargs["warmup_steps"]
+    )
     expected = {}
     for group in opt.param_groups:
         lr = group["lr"]
@@ -1126,7 +1131,7 @@ def test_build_optimizer_adamh_groups(tie, weight_decay):
     assert groups[id(constrained[1])] is groups[id(model.token_emb.weight)]
     for group in optimizer.param_groups:
         assert "use_muon" not in group
-        assert group["lr"] == cfg.optimizer.lr * group["lr_mult"]
+        assert group["lr"] == group["max_lr"]
 
     before = {
         param: param.detach().clone() for param in (*constrained, *fallback, *no_decay)
@@ -1149,8 +1154,10 @@ def test_build_optimizer_adamh_groups(tie, weight_decay):
     for param in (*fallback, *no_decay):
         assert "radius" not in optimizer.state[param]
     scheduler.step()
-    for group in optimizer.param_groups:
-        assert group["lr"] == scheduler.get_lr() * group["lr_mult"]
+    assert groups[id(constrained[0])]["lr"] == 0.0
+    assert groups[id(params["blocks.0.mlp.router.gate.weight"])]["lr"] == pytest.approx(
+        0.2 * scheduler.get_lr()
+    )
 
     checkpoint = copy.deepcopy(optimizer.state_dict())
     for group in checkpoint["param_groups"]:
@@ -1242,6 +1249,7 @@ def test_build_optimizer_muonadam_empty_partition(empty_partition):
         )
     )
     optimizer = build_optimizer(model, cfg)
+    assert all(group["max_lr"] == cfg.optimizer.lr for group in optimizer.param_groups)
     before = {name: param.detach().clone() for name, param in model.named_parameters()}
     for param in model.parameters():
         if param.requires_grad:
@@ -1307,13 +1315,13 @@ def test_muonadamoptimizer_raise_error(selector):
 
 
 # --------------------------------------------------------------------------- #
-# 3. Scheduler classes (ConstantWarmupScheduler / CosineWarmupScheduler)      #
+# 3. Scheduler classes                                                        #
 # --------------------------------------------------------------------------- #
 
 
 def test_constant_scheduler_warmup_ramps_linearly():
-    opt = _dummy_optimizer()
-    sched = ConstantWarmupScheduler(opt, warmup_steps=10, max_lr=1e-3)
+    opt = _dummy_optimizer(1e-3)
+    sched = ConstantLRScheduler(opt, warmup_steps=10, max_lr=1e-3)
     # Step 1..10: linear ramp from 0 to max_lr
     sched.step()  # step 1
     assert opt.param_groups[0]["lr"] == pytest.approx(1e-3 * 1 / 10)
@@ -1323,22 +1331,22 @@ def test_constant_scheduler_warmup_ramps_linearly():
 
 
 def test_constant_scheduler_plateau_stays_at_max_lr():
-    opt = _dummy_optimizer()
-    sched = ConstantWarmupScheduler(opt, warmup_steps=5, max_lr=2e-3)
+    opt = _dummy_optimizer(2e-3)
+    sched = ConstantLRScheduler(opt, warmup_steps=5, max_lr=2e-3)
     for _ in range(100):
         sched.step()
     assert opt.param_groups[0]["lr"] == pytest.approx(2e-3)
 
 
 def test_constant_scheduler_state_dict_roundtrip():
-    opt = _dummy_optimizer()
-    sched = ConstantWarmupScheduler(opt, warmup_steps=5, max_lr=1e-3)
+    opt = _dummy_optimizer(1e-3)
+    sched = ConstantLRScheduler(opt, warmup_steps=5, max_lr=1e-3)
     for _ in range(7):
         sched.step()
     state = sched.state_dict()
 
-    opt2 = _dummy_optimizer()
-    sched2 = ConstantWarmupScheduler(opt2, warmup_steps=5, max_lr=1e-3)
+    opt2 = _dummy_optimizer(1e-3)
+    sched2 = ConstantLRScheduler(opt2, warmup_steps=5, max_lr=1e-3)
     sched2.load_state_dict(state)
     assert sched2.current_step == 7
     # Verify the resumed scheduler produces the same LR as the original at the next step.
@@ -1348,36 +1356,86 @@ def test_constant_scheduler_state_dict_roundtrip():
 
 
 def test_constant_scheduler_zero_warmup_immediately_at_max_lr():
-    opt = _dummy_optimizer()
-    sched = ConstantWarmupScheduler(opt, warmup_steps=0, max_lr=5e-4)
+    opt = _dummy_optimizer(5e-4)
+    sched = ConstantLRScheduler(opt, warmup_steps=0, max_lr=5e-4)
     sched.step()
     assert opt.param_groups[0]["lr"] == pytest.approx(5e-4)
 
 
-def test_scheduler_scales_each_group_by_lr_mult():
-    """Scheduler applies the cosine/warmup shape times each group's lr_mult."""
+@pytest.mark.parametrize(
+    ("warmup_steps", "expected_lrs"),
+    [
+        (2, [0.5, 1.0, 0.8125, 0.625, 0.4375, 0.25, 0.25]),
+        (0, [0.875, 0.75, 0.625, 0.5, 0.375, 0.25, 0.25]),
+    ],
+)
+def test_constant_decay_scheduler_trajectory_and_floor(warmup_steps, expected_lrs):
+    opt = _dummy_optimizer(1.0)
+    sched = ConstantDecayScheduler(
+        opt, warmup_steps=warmup_steps, max_steps=6, min_lr=0.25, max_lr=1.0
+    )
+    for expected_lr in expected_lrs:
+        sched.step()
+        assert opt.param_groups[0]["lr"] == pytest.approx(expected_lr)
+
+
+def test_constant_decay_scheduler_state_dict_roundtrip():
+    opt = _dummy_optimizer(1.0)
+    sched = ConstantDecayScheduler(
+        opt, warmup_steps=2, max_steps=6, min_lr=0.2, max_lr=1.0
+    )
+    for _ in range(4):
+        sched.step()
+
+    opt2 = _dummy_optimizer(1.0)
+    restored = ConstantDecayScheduler(
+        opt2, warmup_steps=2, max_steps=6, min_lr=0.2, max_lr=1.0
+    )
+    restored.load_state_dict(sched.state_dict())
+
+    sched.step()
+    restored.step()
+    assert opt2.param_groups[0]["lr"] == pytest.approx(opt.param_groups[0]["lr"])
+
+
+@pytest.mark.parametrize(
+    "scheduler_name", ["cosine_decay", "constant", "constant_decay"]
+)
+def test_scheduler_scales_resolved_group_rates(scheduler_name):
     cfg = _make_cfg(tie=False, lr_mult={"lm_head": 0.2})
+    cfg.optimizer.lr_scheduler_cls = scheduler_name
+    cfg.optimizer.lr_scheduler_kwargs = {"warmup_steps": 10}
+    if scheduler_name != "constant":
+        cfg.optimizer.lr_scheduler_kwargs["min_lr"] = 1e-4
     model = build_model(cfg)
     opt = build_optimizer(model, cfg)
     sched = build_scheduler(opt, cfg)
+    groups_by_param = {
+        id(param): group for group in opt.param_groups for param in group["params"]
+    }
+    lm_head_group = groups_by_param[id(model.lm_head.weight)]
+    token_emb_group = groups_by_param[id(model.token_emb.weight)]
 
-    # Full warmup: base lr should be at cfg.optimizer.lr.
-    for _ in range(cfg.scheduler.warmup_steps):
-        sched.step()
-    base = sched.get_lr()
-    for pg in opt.param_groups:
-        expected = base * pg["lr_mult"]
-        assert math.isclose(pg["lr"], expected, rel_tol=1e-6), (
-            f"group with lr_mult={pg['lr_mult']}: got lr={pg['lr']}, expected {expected}"
-        )
+    assert lm_head_group["max_lr"] == pytest.approx(0.2 * cfg.optimizer.lr)
+    assert token_emb_group["max_lr"] == cfg.optimizer.lr
 
-    # Cosine phase: base lr decayed, ratio preserved.
-    for _ in range(50):
+    sched.step()
+    warmup_lr = cfg.optimizer.lr / cfg.optimizer.lr_scheduler_kwargs["warmup_steps"]
+    assert lm_head_group["lr"] == pytest.approx(0.2 * warmup_lr)
+    assert token_emb_group["lr"] == pytest.approx(warmup_lr)
+
+    for _ in range(cfg.optimizer.lr_scheduler_kwargs["warmup_steps"] - 1):
         sched.step()
-    base = sched.get_lr()
-    for pg in opt.param_groups:
-        expected = base * pg["lr_mult"]
-        assert math.isclose(pg["lr"], expected, rel_tol=1e-6)
+    assert lm_head_group["lr"] == pytest.approx(0.2 * cfg.optimizer.lr)
+    assert token_emb_group["lr"] == pytest.approx(cfg.optimizer.lr)
+
+    for _ in range(
+        cfg.training.max_steps - cfg.optimizer.lr_scheduler_kwargs["warmup_steps"]
+    ):
+        sched.step()
+    final_lr = cfg.optimizer.lr_scheduler_kwargs.get("min_lr", cfg.optimizer.lr)
+    assert token_emb_group["lr"] == pytest.approx(final_lr)
+    assert lm_head_group["lr"] == pytest.approx(0.2 * final_lr)
 
 
 # --------------------------------------------------------------------------- #
@@ -1385,29 +1443,24 @@ def test_scheduler_scales_each_group_by_lr_mult():
 # --------------------------------------------------------------------------- #
 
 
-def test_build_scheduler_dispatch_cosine():
+@pytest.mark.parametrize(
+    ("name", "expected_class"),
+    [
+        ("cosine_decay", CosineDecayScheduler),
+        ("constant", ConstantLRScheduler),
+        ("constant_decay", ConstantDecayScheduler),
+    ],
+)
+def test_build_scheduler(name, expected_class):
     cfg = _make_cfg()
-    cfg.scheduler.name = "cosine"
-    cfg.scheduler.warmup_steps = 5
-    cfg.training.max_steps = 100
-    opt = torch.optim.SGD([torch.nn.Parameter(torch.zeros(4))], lr=1.0)
-    sched = build_scheduler(opt, cfg)
-    assert isinstance(sched, CosineWarmupScheduler)
-
-
-def test_build_scheduler_dispatch_constant():
-    cfg = _make_cfg()
-    cfg.scheduler.name = "constant"
-    cfg.scheduler.warmup_steps = 5
-    cfg.training.max_steps = 100
-    opt = torch.optim.SGD([torch.nn.Parameter(torch.zeros(4))], lr=1.0)
-    sched = build_scheduler(opt, cfg)
-    assert isinstance(sched, ConstantWarmupScheduler)
+    cfg.optimizer = OptimizerConfig(lr_scheduler_cls=name)
+    opt = _dummy_optimizer(cfg.optimizer.lr)
+    assert isinstance(build_scheduler(opt, cfg), expected_class)
 
 
 def test_build_scheduler_unknown_name_raises():
     cfg = _make_cfg()
-    cfg.scheduler.name = "linear"
-    opt = torch.optim.SGD([torch.nn.Parameter(torch.zeros(4))], lr=1.0)
+    cfg.optimizer.lr_scheduler_cls = "linear"
+    opt = _dummy_optimizer(cfg.optimizer.lr)
     with pytest.raises(ValueError, match="unknown scheduler"):
         build_scheduler(opt, cfg)

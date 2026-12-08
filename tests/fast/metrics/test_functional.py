@@ -12,7 +12,12 @@ import torch
 
 from src.model import build_model
 from src.model.transformer import TransformerLM
-from src.training.optimizer import AdamWOptimizer, LionOptimizer
+from src.training.optimizer import (
+    AdamWOptimizer,
+    LionOptimizer,
+    MuonAdamOptimizer,
+    MuonOptimizer,
+)
 from src.metrics import functional as metric_utils
 from src.utils.config import ModelConfig, TrainConfig
 from tests.fast.layers.helper import (
@@ -211,6 +216,198 @@ def test_param_step_norm_zero_when_unchanged():
     model = torch.nn.Linear(4, 2)
     snapshot = metric_utils.snapshot_params(model)
     assert metric_utils.compute_param_step_norm(model, snapshot) == 0.0
+
+
+def test_compute_angular_lr_precision():
+    dtype = torch.float32
+    atol = 1.7e-7
+
+    model = torch.nn.Module()
+    model.matrix = torch.nn.Parameter(torch.tensor([[0, 5]], dtype=dtype))
+    model.experts = torch.nn.Parameter(
+        torch.tensor(
+            [[[1, 1e-6]], [[0, 0]], [[2, 0]], [[0, 1e22]], [[1, 0]], [[-1, 0]]],
+            dtype=dtype,
+        )
+    )
+    snapshot = [
+        torch.tensor([[3, 4]], dtype=dtype),
+        torch.tensor(
+            [[[1, 0]], [[1, 0]], [[1, 0]], [[1e-30, 0]], [[0, 0]], [[1, 0]]],
+            dtype=dtype,
+        ),
+    ]
+    compiled = torch.compile(model, backend="eager")
+    assert metric_utils.compute_angular_lr(compiled, snapshot) == pytest.approx(
+        {
+            "matrix": math.sqrt(0.4),
+            "experts": 1e-6,
+        },
+        rel=0,
+        abs=atol,
+    )
+
+    assert metric_utils.compute_angular_lr(torch.nn.ParameterList(), []) == {}
+
+
+def test_compute_effective_lr_precision():
+    first = torch.nn.Parameter(torch.zeros(2, 1, 2))
+    second = torch.nn.Parameter(torch.zeros(3))
+    inactive = torch.nn.Parameter(torch.zeros(4))
+    adam = AdamWOptimizer(
+        [
+            {
+                "params": [("_orig_mod.first", first)],
+                "lr": 0.2,
+                "betas": (0.9, 0.5),
+                "eps": 0.1,
+                "amsgrad": True,
+            },
+            {
+                "params": [
+                    ("_orig_mod.second", second),
+                    ("_orig_mod.inactive", inactive),
+                ],
+                "lr": 0.4,
+                "betas": (0.9, 0.75),
+                "eps": 0.2,
+            },
+        ]
+    )
+    first.grad = torch.tensor([[[3.0, 1.0]], [[2.0, 4.0]]])
+    inactive.grad = torch.ones_like(inactive)
+    assert metric_utils.compute_effective_lr(adam) == {}
+    adam.step()
+    inactive.grad = None
+    first.grad = torch.tensor([[[1.0, 2.0]], [[3.0, 1.0]]])
+    second.grad = torch.tensor([4.0, 0.0, 2.0])
+    adam.step()
+
+    # The two experts have corrected AMSGrad maxima [6, 3] and [22/3, 32/3].
+    rates = [
+        0.2 / (math.sqrt(6) + 0.1),
+        0.2 / (math.sqrt(3) + 0.1),
+        0.2 / (math.sqrt(22 / 3) + 0.1),
+        0.2 / (math.sqrt(32 / 3) + 0.1),
+        0.4 / 4.2,
+        2.0,
+        0.4 / 2.2,
+    ]
+    first_rms = math.sqrt(statistics.mean(rate**2 for rate in rates[2:4]))
+    second_rms = math.sqrt(statistics.mean(rate**2 for rate in rates[4:]))
+    total_rms = math.sqrt(statistics.mean(rate**2 for rate in rates))
+    assert metric_utils.compute_effective_lr(adam) == pytest.approx(
+        {
+            "eff_lr/first": first_rms,
+            "eff_lr/second": second_rms,
+            "eff_lr_adam": total_rms,
+        }
+    )
+    active = torch.nn.Parameter(torch.zeros(1))
+    skipped = torch.nn.Parameter(torch.zeros(1))
+    later = torch.nn.Parameter(torch.zeros(1))
+    anonymous = AdamWOptimizer(
+        [{"params": [active, skipped, later], "lr": 0.4, "eps": 0.0}]
+    )
+    active.grad = torch.tensor([2.0])
+    later.grad = torch.tensor([4.0])
+    anonymous.step()
+    assert metric_utils.compute_effective_lr(anonymous) == pytest.approx(
+        {
+            "eff_lr/adam/group_0/param_0": 0.2,
+            "eff_lr/adam/group_0/param_2": 0.1,
+            "eff_lr_adam": math.sqrt((0.2**2 + 0.1**2) / 2),
+        }
+    )
+
+
+def test_compute_effective_lr_lion():
+    first = torch.nn.Parameter(torch.zeros(2))
+    second = torch.nn.Parameter(torch.zeros(3))
+    optimizer = LionOptimizer(
+        [
+            {"params": [("first", first)]},
+            {"params": [("second", second)], "lr": 0.3},
+        ],
+        lr=0.1,
+    )
+    first.grad = torch.zeros_like(first)
+    second.grad = torch.zeros_like(second)
+    optimizer.step()
+    assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(
+        {
+            "eff_lr/first": 0.1,
+            "eff_lr/second": 0.3,
+            "eff_lr_lion": math.sqrt((2 * 0.1**2 + 3 * 0.3**2) / 5),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "momentum, tall_rate, wide_rate, total",
+    [
+        (0.0, 0.1414213562, 0.06, 0.0898483571),
+        (0.5, 0.2449489743, 0.0785584405, 0.1444020362),
+        (1.0, math.nan, math.nan, math.nan),
+    ],
+)
+def test_compute_effective_lr_muon(momentum, tall_rate, wide_rate, total):
+    tall = torch.nn.Parameter(torch.ones(3, 2))
+    wide = torch.nn.Parameter(torch.ones(2, 8))
+    optimizer = MuonOptimizer(
+        [
+            {
+                "params": [("tall", tall)],
+                "nesterov": False,
+                "adjust_lr_fn": "original",
+            },
+            {
+                "params": [("wide", wide)],
+                "lr": 0.3,
+                "adjust_lr_fn": "match_rms_adamw",
+            },
+        ],
+        lr=0.2,
+        momentum=momentum,
+    )
+    tall.grad = torch.zeros_like(tall)
+    wide.grad = torch.zeros_like(wide)
+    optimizer.step()
+    assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(
+        {"eff_lr/tall": tall_rate, "eff_lr/wide": wide_rate, "eff_lr_muon": total},
+        nan_ok=True,
+    )
+
+
+def test_compute_effective_lr_hybrid():
+    # The two 2x3 experts have radii 2 and 4, the 2x2 matrix has radius 1.
+    experts = torch.zeros(2, 2, 3)
+    experts[:, 0, 0] = torch.tensor([2.0, 4.0])
+    experts = torch.nn.Parameter(experts)
+    matrix = torch.nn.Parameter(torch.full((2, 2), 0.5))
+    bias = torch.nn.Parameter(torch.ones(3))
+    optimizer = MuonAdamOptimizer(
+        [{"params": [("experts", experts), ("matrix", matrix)]}],
+        [{"params": [("bias", bias)], "lr": 0.3}],
+        lr=0.1,
+        muon_cls="muonh",
+        muon_kwargs={"momentum": 0.5},
+        adam_cls="adamh",
+        adam_kwargs={"eps": 0.0},
+    )
+    for group in optimizer.param_groups:
+        for param in group["params"]:
+            param.grad = torch.zeros_like(param)
+    optimizer.step()
+    assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(
+        {
+            "eff_lr/experts": 0.1069044968,
+            "eff_lr/matrix": 0.0654653671,
+            "eff_lr_muon": 0.15,
+            "eff_lr/bias": math.inf,
+            "eff_lr_adam": math.inf,
+        }
+    )
 
 
 def test_momentum_norm_reads_exp_avg_buffers():
@@ -497,44 +694,6 @@ def test_svd_metrics_keys_and_bounds(arch_id):
         n = min(shapes[name][-2:])
         assert 1.0 - 1e-4 <= m["srank"] <= n + 1e-4
         assert 1.0 - 1e-4 <= m["pr"] <= n + 1e-4
-
-
-def test_grad_svd_metrics_match_weight_metrics_of_the_grads():
-    """Each entry is _svd_metrics of that parameter's .grad."""
-    model_cfg = _qwen3_cfg("sdpa")
-    model = build_model(_FakeTrainConfig(model_cfg))
-    _populate_grads(model, model_cfg.vocab_size, "sdpa")
-    result = metric_utils.compute_grad_svd_metrics(model)
-    assert set(result) == _expected_svd_keys(model)
-    grads = {n: p.grad for n, p in model.named_parameters()}
-    for name, m in result.items():
-        assert m == metric_utils._svd_metrics(grads[name])
-
-
-def test_grad_svd_metrics_skips_params_without_grad():
-    """No backward pass yet → nothing to report."""
-    model = build_model(_FakeTrainConfig(_qwen3_cfg("sdpa")))
-    assert metric_utils.compute_grad_svd_metrics(model) == {}
-
-
-def test_grad_svd_metrics_includes_moe_experts():
-    """3D stacked expert grads are covered, median over experts."""
-    model_cfg = _qwen3_moe_cfg("sdpa")
-    model = build_model(_FakeTrainConfig(model_cfg))
-    _populate_grads(model, model_cfg.vocab_size, "sdpa")
-    result = metric_utils.compute_grad_svd_metrics(model)
-    assert any(k.endswith("expert_gate") for k in result)
-    assert any(k.endswith("expert_up") for k in result)
-    assert any(k.endswith("expert_down") for k in result)
-
-
-def test_grad_svd_metrics_rank_one_grad_is_minimal():
-    """A rank-1 gradient reports srank≈pr≈1."""
-    model = torch.nn.Linear(3, 5, bias=False)
-    model.weight.grad = torch.outer(torch.arange(1.0, 6.0), torch.arange(1.0, 4.0))
-    m = metric_utils.compute_grad_svd_metrics(model)["weight"]
-    assert m["srank"] == pytest.approx(1.0, abs=1e-4)
-    assert m["pr"] == pytest.approx(1.0, abs=1e-4)
 
 
 def test_svd_metrics_compiled_model_strips_prefix():

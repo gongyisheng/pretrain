@@ -378,6 +378,7 @@ class Trainer:
             self.scaler.update()
 
             self.metrics.on_train_step(
+                step=self.step,
                 loss=accum_loss,
                 grad_norm=grad_norm_val,
                 model=self.model,
@@ -386,8 +387,6 @@ class Trainer:
                 aux_loss=aux_loss,
             )
             self.model.post_step()
-
-            self.scheduler.step()
 
             # Defer loss sync to next iteration (save tensor, read later)
             prev_loss_tensor = accum_loss_tensor
@@ -400,10 +399,13 @@ class Trainer:
                 model=self.model,
                 optimizer=self.optimizer,
             )
+
+            self.scheduler.step()
+
             if log_dict is not None:
                 pbar.set_postfix(
                     loss=f"{log_dict['train/loss']:.4f}",
-                    lr=f"{log_dict['optim/lr']:.2e}",
+                    lr=f"{log_dict['lr/scheduled']:.2e}",
                     tok_s=f"{log_dict['perf/tokens_per_sec']:.0f}",
                 )
 

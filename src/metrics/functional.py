@@ -9,6 +9,14 @@ from src.metrics.activation import ActivationStats
 from src.metrics.quant import QuantizationStats
 from src.model.transformer import TransformerLM
 from src.quant.constants import EPS
+from src.training.optimizer import (
+    LionOptimizer,
+    MuonAdamOptimizer,
+    MuonHOptimizer,
+    MuonOptimizer,
+    adjust_muon_lr,
+    is_hyperball_param,
+)
 from src.utils.config import TrainConfig
 
 # ---------------------------------------------------------------------------
@@ -107,21 +115,17 @@ def compute_moe_batch_maxvio(load_per_layer: list[torch.Tensor]) -> list[float]:
 
 
 def _unit_frobenius(weight: torch.Tensor) -> torch.Tensor:
-    """Scale each slice to unit Frobenius norm in float32; all-zero slices stay zero."""
-    w = weight.float()
-    tiny = torch.finfo(w.dtype).tiny
-    if w.ndim == 3:
-        w = w / w.abs().amax(dim=(1, 2))[:, None, None].clamp_min(tiny)
-        scale = w.flatten(1).norm(dim=1).clamp_min(tiny)[:, None, None]
-    else:
-        w = w / w.abs().max().clamp_min(tiny)
-        scale = w.norm().clamp_min(tiny)
-    return w / scale
+    """Normalize each matrix by its Frobenius norm, leaving zero matrices at zero."""
+    weight = weight.to(torch.promote_types(weight.dtype, torch.float32))
+    tiny = torch.finfo(weight.dtype).tiny
+    scaled = weight / weight.abs().amax(dim=(-2, -1), keepdim=True).clamp_min_(tiny)
+    norm = torch.linalg.vector_norm(scaled, dim=(-2, -1), keepdim=True)
+    return scaled.div_(norm.clamp_min_(tiny))
 
 
 def _spectral_energy(weight: torch.Tensor) -> torch.Tensor:
     """Return descending squared singular values, up to one positive scale per slice."""
-    w = _unit_frobenius(weight)
+    w = _unit_frobenius(weight.float())
     m, k = w.shape[-2], w.shape[-1]
     gram = w @ w.transpose(-2, -1) if m <= k else w.transpose(-2, -1) @ w
     try:
@@ -157,19 +161,6 @@ def compute_weight_svd_metrics(model: torch.nn.Module) -> dict[str, dict[str, fl
         if name.startswith("rope.") or "emb" in name:
             continue
         metrics[name] = _svd_metrics(param.detach())
-    return metrics
-
-
-def compute_grad_svd_metrics(model: torch.nn.Module) -> dict[str, dict[str, float]]:
-    """Return spectral metrics for non-embedding 2D and 3D weight gradients."""
-    metrics: dict[str, dict[str, float]] = {}
-    for name, param in model.named_parameters():
-        if param.grad is None or param.ndim not in (2, 3):
-            continue
-        name = name.removeprefix("_orig_mod.")
-        if name.startswith("rope.") or "emb" in name:
-            continue
-        metrics[name] = _svd_metrics(param.grad)
     return metrics
 
 
@@ -217,6 +208,138 @@ def compute_momentum_norm(optimizer: torch.optim.Optimizer) -> float | None:
 def compute_variance_norm(optimizer: torch.optim.Optimizer) -> float | None:
     """Return the L2 norm of second-moment buffers, or `None`."""
     return _aggregate_state_norm(optimizer, key="exp_avg_sq")
+
+
+@torch.no_grad()
+def compute_effective_lr(
+    optimizer: torch.optim.Optimizer | MuonAdamOptimizer,
+) -> dict[str, float]:
+    """Return RMS effective LRs, using the median expert RMS for stacked weights."""
+    if isinstance(optimizer, MuonAdamOptimizer):
+        muon_rates = compute_effective_lr(optimizer.muon)
+        adam_rates = compute_effective_lr(optimizer.adam)
+        return muon_rates | adam_rates
+    if isinstance(optimizer, torch.optim.Adam):
+        family = "adam"
+    elif isinstance(optimizer, LionOptimizer):
+        family = "lion"
+    elif isinstance(optimizer, MuonOptimizer):
+        family = "muon"
+    else:
+        return {}
+
+    named_sizes = []
+    tensor_norms = []
+    squared_norms = []
+    count = 0
+    for group_idx, group in enumerate(optimizer.param_groups):
+        lr = group["lr"]
+        param_names = group.get("param_names")
+        for param_idx, param in enumerate(group["params"]):
+            state = optimizer.state.get(param)
+            size = param.numel()
+            if param.grad is None or not state or size == 0:
+                continue
+
+            if isinstance(optimizer, torch.optim.Adam):
+                variance = state.get("max_exp_avg_sq") if group["amsgrad"] else None
+                if variance is None:
+                    variance = state["exp_avg_sq"]
+                step = state["step"]
+                if isinstance(step, torch.Tensor):
+                    step = step.item() if step.is_cpu else step.double()
+                correction = 1 - group["betas"][1] ** step
+                rates = variance.to(
+                    torch.promote_types(variance.dtype, torch.float32), copy=True
+                )
+                rates.sqrt_().div_(correction**0.5).add_(group["eps"])
+                torch.div(lr, rates, out=rates)
+            elif isinstance(optimizer, MuonOptimizer):
+                momentum = group["momentum"]
+                rate = lr
+                if abs(momentum) < 1:
+                    noise_variance = (1 - momentum) / (1 + momentum)
+                    if group["nesterov"]:
+                        noise_variance *= 1 + 2 * momentum * (1 - momentum**2)
+                    rate = lr / math.sqrt(noise_variance)
+                elif lr != 0:
+                    rate = math.nan
+
+                rows, cols = param.shape[-2:]
+                if isinstance(optimizer, MuonHOptimizer):
+                    # Unit Frobenius norm before projection onto the weight sphere.
+                    rates = state["radius"] * (rate / math.sqrt(rows * cols))
+                else:
+                    rate = adjust_muon_lr(rate, group["adjust_lr_fn"], rows, cols)
+                    # A full-rank polar factor has squared Frobenius norm min(rows, cols).
+                    rates = rate / math.sqrt(max(rows, cols))
+            else:
+                rates = lr
+
+            if not isinstance(rates, torch.Tensor):
+                rates = torch.tensor(rates, dtype=torch.float64, device="cpu")
+            coordinates_per_rate = size // rates.numel()
+            if rates.ndim == 3:
+                expert_norms = torch.linalg.vector_norm(
+                    rates, dim=(-2, -1), dtype=torch.float64
+                )
+                norm = expert_norms.median()
+                rate_count = rates.shape[-2] * rates.shape[-1]
+                squared_norm = expert_norms.square().sum()
+            else:
+                norm = torch.linalg.vector_norm(rates, dtype=torch.float64)
+                rate_count = rates.numel()
+                squared_norm = norm.square()
+            name = (
+                param_names[param_idx].removeprefix("_orig_mod.")
+                if param_names is not None
+                else f"{family}/group_{group_idx}/param_{param_idx}"
+            )
+            named_sizes.append((name, rate_count))
+            tensor_norms.append(norm)
+            squared_norms.append(squared_norm * coordinates_per_rate)
+            count += size
+
+    if not squared_norms:
+        return {}
+    total = torch.stack(squared_norms).sum()
+    total_sum, *norms = torch.stack([total, *tensor_norms]).tolist()
+    metrics = {f"eff_lr_{family}": math.sqrt(total_sum / count)}
+    for (name, rate_count), norm in zip(named_sizes, norms, strict=True):
+        metrics[f"eff_lr/{name}"] = norm / math.sqrt(rate_count)
+    return metrics
+
+
+@torch.no_grad()
+def compute_angular_lr(
+    model: torch.nn.Module, snapshot: list[torch.Tensor]
+) -> dict[str, float]:
+    """Return each weight's directional chord, taking the median over valid experts."""
+    names = []
+    chords = []
+    trainable = (
+        (name, param) for name, param in model.named_parameters() if param.requires_grad
+    )
+    for (name, after), before in zip(trainable, snapshot, strict=True):
+        if after.numel() == 0 or not is_hyperball_param(name, after):
+            continue
+        has_direction = after.any(dim=(-2, -1)) & before.any(dim=(-2, -1))
+        delta = _unit_frobenius(after).sub_(_unit_frobenius(before))
+        chord = torch.linalg.vector_norm(delta, dim=(-2, -1))
+        chord.masked_fill_(~has_direction, math.nan)
+        if chord.ndim:
+            chord = chord.nanmedian()
+        chords.append(chord)
+        names.append(name.removeprefix("_orig_mod."))
+
+    if not chords:
+        return {}
+    values = torch.stack(chords).tolist()
+    return {
+        name: value
+        for name, value in zip(names, values, strict=True)
+        if not math.isnan(value)
+    }
 
 
 # ---------------------------------------------------------------------------
