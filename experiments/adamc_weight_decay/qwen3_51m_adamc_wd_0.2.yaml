@@ -41,16 +41,16 @@ training:
   grad_clip: 1.0
   checkpoint_dir: checkpoints/adamc_weight_decay/qwen3_51m_adamc_wd_0.2/
   checkpoint_every: 20000
-  eval_every: 100
+  eval_every: 500
   eval_steps: 100
 
 optimizer:
   optimizer_cls: adamc
-  lr: 2.5e-4
+  lr: 1e-2
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
     warmup_steps: 6000
-    min_lr: 2.5e-5
+    min_lr: 1e-5
   optimizer_kwargs:
     weight_decay: 0.2
     betas:
