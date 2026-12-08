@@ -57,14 +57,14 @@ optimizer:
   optimizer_kwargs:
     muon_cls: muonc
     muon_kwargs:
-      weight_decay: 0.2
+      weight_decay: 0.5
       momentum: 0.99
       nesterov: true
       adjust_lr_fn: match_rms_adamw
       eps: 1e-8
     adam_cls: adamw
     adam_kwargs:
-      weight_decay: 0.2
+      weight_decay: 0.1
       betas:
       - 0.9
       - 0.99
