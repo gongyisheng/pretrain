@@ -16,9 +16,9 @@ MuonC momentum may improve validation loss and BPB relative to the reference val
 
 The parameter count is 50,931,264, computed with `TransformerLM.compute_parameters`. All runs use the dense Qwen3 51M model from `configs/qwen3_51m.yaml`, OpenWebText, the custom 50K BPE tokenizer, and a 1% validation split. Model initialization uses seed 42 for every run.
 
-The hybrid `muonadam` optimizer uses MuonC for hidden matrices and AdamW for the remaining parameters. MuonC uses the listed momentum, Nesterov updates, ε `1e-8`, `match_rms_adamw` learning-rate adjustment, and corrected weight decay with coefficient `0.1`. AdamW uses fixed β₁/β₂ `(0.9, 0.99)`, ε `1e-8`, and weight decay `0.1`.
+The hybrid `muonadam` optimizer uses MuonC for hidden matrices and AdamW for the remaining parameters. MuonC uses the listed momentum, Nesterov updates, ε `1e-8`, `match_rms_adamw` learning-rate adjustment, and corrected weight decay with coefficient `0.5`. AdamW uses fixed β₁/β₂ `(0.9, 0.99)`, ε `1e-8`, and weight decay `0.1`.
 
-Training uses sequence length 1024, effective batch size 256 (batch size 16 × accumulation 16), 50,000 steps, 13.1072B tokens, bf16, gradient clipping 1.0, and a cosine schedule from `5e-4` to `5e-5` with 1,500 warmup steps. Evaluation runs every 100 steps for 100 batches. Checkpoints are saved every 5,000 steps.
+Training uses sequence length 1024, effective batch size 256 (batch size 16 × accumulation 16), 50,000 steps, 13.1072B tokens, bf16, gradient clipping 1.0, and a cosine schedule from `1e-2` to `1e-5` with 1,500 warmup steps. Evaluation runs every 100 steps for 100 batches. Checkpoints are saved every 5,000 steps.
 
 ## Run
 

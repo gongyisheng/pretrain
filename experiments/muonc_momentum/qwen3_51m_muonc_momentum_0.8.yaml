@@ -44,7 +44,7 @@ training:
   eval_steps: 100
 optimizer:
   optimizer_cls: muonadam
-  lr: 1e-3
+  lr: 1e-2
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
     warmup_steps: 1500
@@ -59,7 +59,7 @@ optimizer:
       - 0.99
       eps: 1e-8
     muon_kwargs:
-      weight_decay: 0.1
+      weight_decay: 0.5
       momentum: 0.8
       nesterov: true
       adjust_lr_fn: match_rms_adamw
