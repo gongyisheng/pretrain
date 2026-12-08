@@ -114,6 +114,7 @@ def test_log_train_assembles_and_dispatches_on_cadence():
     assert d["train/loss"] == 2.0
     assert d["grad/norm/total"] == 0.5
     assert d["lr/scheduled"] == pytest.approx(3e-4)  # read from optimizer
+    assert "weight/srank/weight" in d and "weight/pr/weight" in d
     assert "perf/tokens_per_sec" in d and "perf/step_time_ms" in d
     assert "train/perplexity" in d  # pretrain
     # dispatched exactly once, at the given step
@@ -353,26 +354,6 @@ def test_weight_norms_prefixed_in_log_dict():
     _do_step(tracker, model, opt, scaler, step=0)
     d = tracker.log_train(step=1, model=model, optimizer=opt)
     assert "weight/norm/weight" in d and "weight/norm/bias" in d
-
-
-def test_grad_svd_metrics_prefixed_in_log_dict():
-    """Flag unset → on by default."""
-    tracker, _ = _tracker(_cfg(log_every=1))
-    model, opt, scaler = _linear_setup()
-    tracker.train_begin()
-    _do_step(tracker, model, opt, scaler, step=0)
-    d = tracker.log_train(step=1, model=model, optimizer=opt)
-    assert "grad/srank/weight" in d and "grad/pr/weight" in d
-    assert not any(k.startswith("grad/srank/bias") for k in d)  # 1D params skipped
-
-
-def test_grad_svd_metrics_not_logged_when_flag_off():
-    tracker, _ = _tracker(_cfg(log_every=1, log_grad_svd_metrics=False))
-    model, opt, scaler = _linear_setup()
-    tracker.train_begin()
-    _do_step(tracker, model, opt, scaler, step=0)
-    d = tracker.log_train(step=1, model=model, optimizer=opt)
-    assert not any(k.startswith("grad/srank/") or k.startswith("grad/pr/") for k in d)
 
 
 def test_weight_norms_absent_when_disabled():

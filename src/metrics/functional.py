@@ -164,19 +164,6 @@ def compute_weight_svd_metrics(model: torch.nn.Module) -> dict[str, dict[str, fl
     return metrics
 
 
-def compute_grad_svd_metrics(model: torch.nn.Module) -> dict[str, dict[str, float]]:
-    """Return spectral metrics for non-embedding 2D and 3D weight gradients."""
-    metrics: dict[str, dict[str, float]] = {}
-    for name, param in model.named_parameters():
-        if param.grad is None or param.ndim not in (2, 3):
-            continue
-        name = name.removeprefix("_orig_mod.")
-        if name.startswith("rope.") or "emb" in name:
-            continue
-        metrics[name] = _svd_metrics(param.grad)
-    return metrics
-
-
 # ---------------------------------------------------------------------------
 # Optimizer step diagnostics (||Δθ||, ||m||, ||v||)
 # ---------------------------------------------------------------------------
