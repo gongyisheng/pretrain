@@ -34,14 +34,14 @@ data:
 training:
   batch_size: 16
   gradient_accumulation_steps: 16
-  max_steps: 200000
+  max_steps: 50000
   device: cuda
   mixed_precision: bf16
   enable_torch_compile: true
   grad_clip: 1.0
   checkpoint_dir: checkpoints/muonc_weight_decay/qwen3_51m_muonc_wd_0/
-  checkpoint_every: 20000
-  eval_every: 500
+  checkpoint_every: 5000
+  eval_every: 100
   eval_steps: 100
 
 optimizer:
@@ -49,7 +49,7 @@ optimizer:
   lr: 1e-2
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
-    warmup_steps: 6000
+    warmup_steps: 1500
     min_lr: 1e-5
   optimizer_kwargs:
     muon_cls: muonc
@@ -70,4 +70,4 @@ optimizer:
 logging:
   wandb_project: pretrain-muonc-weight-decay
   wandb_run_name: qwen3-51m-muonc-wd-0
-  log_every: 50
+  log_every: 10
