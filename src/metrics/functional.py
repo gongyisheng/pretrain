@@ -15,6 +15,7 @@ from src.training.optimizer import (
     MuonHOptimizer,
     MuonOptimizer,
     adjust_muon_lr,
+    is_hyperball_param,
 )
 from src.utils.config import TrainConfig
 
@@ -114,21 +115,17 @@ def compute_moe_batch_maxvio(load_per_layer: list[torch.Tensor]) -> list[float]:
 
 
 def _unit_frobenius(weight: torch.Tensor) -> torch.Tensor:
-    """Scale each slice to unit Frobenius norm in float32; all-zero slices stay zero."""
-    w = weight.float()
-    tiny = torch.finfo(w.dtype).tiny
-    if w.ndim == 3:
-        w = w / w.abs().amax(dim=(1, 2))[:, None, None].clamp_min(tiny)
-        scale = w.flatten(1).norm(dim=1).clamp_min(tiny)[:, None, None]
-    else:
-        w = w / w.abs().max().clamp_min(tiny)
-        scale = w.norm().clamp_min(tiny)
-    return w / scale
+    """Normalize each matrix by its Frobenius norm, leaving zero matrices at zero."""
+    weight = weight.to(torch.promote_types(weight.dtype, torch.float32))
+    tiny = torch.finfo(weight.dtype).tiny
+    scaled = weight / weight.abs().amax(dim=(-2, -1), keepdim=True).clamp_min_(tiny)
+    norm = torch.linalg.vector_norm(scaled, dim=(-2, -1), keepdim=True)
+    return scaled.div_(norm.clamp_min_(tiny))
 
 
 def _spectral_energy(weight: torch.Tensor) -> torch.Tensor:
     """Return descending squared singular values, up to one positive scale per slice."""
-    w = _unit_frobenius(weight)
+    w = _unit_frobenius(weight.float())
     m, k = w.shape[-2], w.shape[-1]
     gram = w @ w.transpose(-2, -1) if m <= k else w.transpose(-2, -1) @ w
     try:
@@ -298,6 +295,40 @@ def compute_effective_lr(
     if not squared_norms:
         return {}
     return {name: (torch.stack(squared_norms).sum() / count).sqrt().item()}
+
+
+@torch.no_grad()
+def compute_angular_lr(
+    model: torch.nn.Module, snapshot: list[torch.Tensor]
+) -> dict[str, float]:
+    """Return the chord between unit weight directions for each matrix or expert."""
+    names = []
+    chords = []
+    trainable = (
+        (name, param) for name, param in model.named_parameters() if param.requires_grad
+    )
+    for (name, after), before in zip(trainable, snapshot, strict=True):
+        if after.numel() == 0 or not is_hyperball_param(name, after):
+            continue
+        has_direction = after.any(dim=(-2, -1)) & before.any(dim=(-2, -1))
+        delta = _unit_frobenius(after).sub_(_unit_frobenius(before))
+        chord = torch.linalg.vector_norm(delta, dim=(-2, -1))
+        chords.append(chord.masked_fill_(~has_direction, math.nan).reshape(-1))
+        name = name.removeprefix("_orig_mod.")
+        if after.ndim == 2:
+            names.append(name)
+        else:
+            label = "expert" if after.ndim == 3 else "matrix"
+            names.extend(f"{name}/{label}_{i}" for i in range(chord.numel()))
+
+    if not chords:
+        return {}
+    values = torch.cat(chords).tolist()
+    return {
+        name: value
+        for name, value in zip(names, values, strict=True)
+        if not math.isnan(value)
+    }
 
 
 # ---------------------------------------------------------------------------

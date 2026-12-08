@@ -218,6 +218,38 @@ def test_param_step_norm_zero_when_unchanged():
     assert metric_utils.compute_param_step_norm(model, snapshot) == 0.0
 
 
+def test_compute_angular_lr_precision():
+    dtype = torch.float32
+    atol = 1.7e-7
+
+    model = torch.nn.Module()
+    model.matrix = torch.nn.Parameter(torch.tensor([[0, 5]], dtype=dtype))
+    model.experts = torch.nn.Parameter(
+        torch.tensor(
+            [[[1, 1e-6]], [[0, 0]], [[2, 0]], [[0, 1e22]], [[1, 0]]], dtype=dtype
+        )
+    )
+    snapshot = [
+        torch.tensor([[3, 4]], dtype=dtype),
+        torch.tensor(
+            [[[1, 0]], [[1, 0]], [[1, 0]], [[1e-30, 0]], [[0, 0]]], dtype=dtype
+        ),
+    ]
+    compiled = torch.compile(model, backend="eager")
+    assert metric_utils.compute_angular_lr(compiled, snapshot) == pytest.approx(
+        {
+            "matrix": math.sqrt(0.4),
+            "experts/expert_0": 1e-6,
+            "experts/expert_2": 0.0,
+            "experts/expert_3": math.sqrt(2),
+        },
+        rel=0,
+        abs=atol,
+    )
+
+    assert metric_utils.compute_angular_lr(torch.nn.ParameterList(), []) == {}
+
+
 def test_compute_effective_lr_precision():
     first = torch.nn.Parameter(torch.zeros(2))
     second = torch.nn.Parameter(torch.zeros(3))

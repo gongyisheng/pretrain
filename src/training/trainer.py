@@ -378,6 +378,7 @@ class Trainer:
             self.scaler.update()
 
             self.metrics.on_train_step(
+                step=self.step,
                 loss=accum_loss,
                 grad_norm=grad_norm_val,
                 model=self.model,

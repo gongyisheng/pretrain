@@ -81,6 +81,7 @@ def _do_step(tracker, model, opt, scaler, step, loss=2.0, grad_norm=0.5):
     tracker.snapshot_pre_step(model, step, scaler)
     opt.step()
     tracker.on_train_step(
+        step=step,
         loss=loss,
         grad_norm=grad_norm,
         model=model,
@@ -237,9 +238,15 @@ def test_step_norms_absent_when_disabled():
     assert "optim/momentum_norm" not in d
 
 
-def test_metrics_collector_log_train_effective_lr():
-    tracker, _ = _tracker(_cfg(log_every=2, log_optimizer_step_norms=False))
-    weight = torch.nn.Parameter(torch.ones(1))
+@pytest.mark.parametrize("log_effective_lr", [True, False])
+@pytest.mark.parametrize("log_angular_lr", [True, False])
+def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_lr):
+    tracker, _ = _tracker(
+        _cfg(log_every=2, log_optimizer_step_norms=False, log_angular_lr=log_angular_lr)
+    )
+    if not log_effective_lr:
+        tracker.config.logging.log_effective_lr = False
+    weight = torch.nn.Parameter(torch.ones(1, 1))
     model = torch.nn.ParameterList([weight])
     optimizer = torch.optim.AdamW(
         [{"params": [weight], "lr": 0.5, "max_lr": 1.0}],
@@ -250,21 +257,70 @@ def test_metrics_collector_log_train_effective_lr():
     scaler = torch.amp.GradScaler(weight.device.type, init_scale=4.0)
 
     for step in range(4):
-        optimizer.zero_grad(set_to_none=True)
         gradient = 1.5 if step < 3 else math.inf
         scaler.scale(weight.sum() * gradient).backward()
         scaler.unscale_(optimizer)
         tracker.snapshot_pre_step(model, step, scaler)
         scaler.step(optimizer)
         scaler.update()
-        tracker.on_train_step(1.0, gradient, model, optimizer, scaler)
+        tracker.on_train_step(step, 1.0, gradient, model, optimizer, scaler)
+        optimizer.zero_grad(set_to_none=True)
         tracker.log_train(step + 1, model, optimizer)
         scheduler.step()
 
     assert [step for step, _ in tracker.logger.logs] == [2, 4]
     # Step 2 applied lr=1/8, with sqrt(v_hat)=1.5. AMP skipped step 4.
-    assert tracker.logger.logs[0][1]["optim/adam_eff_lr"] == 0.0625
+    if log_effective_lr:
+        assert tracker.logger.logs[0][1]["optim/adam_eff_lr"] == 0.0625
+    else:
+        assert "optim/adam_eff_lr" not in tracker.logger.logs[0][1]
     assert "optim/adam_eff_lr" not in tracker.logger.logs[1][1]
+    assert ("optim/angular_lr/0" in tracker.logger.logs[0][1]) == log_angular_lr
+    assert not any(
+        key.startswith("optim/angular_lr") for key in tracker.logger.logs[1][1]
+    )
+
+
+@pytest.mark.parametrize("step_norms", [True, False])
+@pytest.mark.parametrize("angular_lr", [True, False])
+def test_metrics_collector_log_train_angular_lr(step_norms, angular_lr):
+    cfg = _cfg(log_every=1, log_optimizer_step_norms=step_norms)
+    if not angular_lr:
+        cfg.logging.log_angular_lr = False
+    tracker, _ = _tracker(cfg)
+    model = torch.nn.Module()
+    model.register_parameter("matrix", torch.nn.Parameter(torch.tensor([[3.0, 4.0]])))
+    model.register_parameter(
+        "grad_free", torch.nn.Parameter(torch.tensor([[3.0, 4.0]]))
+    )
+    for name in ("token_emb", "lm_head", "router", "ln_matrix"):
+        model.register_parameter(name, torch.nn.Parameter(torch.tensor([[3.0, 4.0]])))
+    model.register_parameter("bias", torch.nn.Parameter(torch.tensor([3.0, 4.0])))
+    model.register_parameter(
+        "frozen", torch.nn.Parameter(torch.tensor([[3.0, 4.0]]), requires_grad=False)
+    )
+    optimizer = torch.optim.SGD(model.parameters(), lr=1.0)
+    scaler = torch.amp.GradScaler(enabled=False)
+    for name, param in model.named_parameters():
+        if name == "matrix":
+            param.grad = torch.tensor([[3.0, -1.0]])
+        elif name != "grad_free" and param.requires_grad:
+            param.grad = torch.zeros_like(param)
+
+    tracker.snapshot_pre_step(model, step=0, scaler=scaler)
+    optimizer.step()
+    tracker.on_train_step(0, 1.0, 0.0, model, optimizer, scaler)
+    metrics = tracker.log_train(step=1, model=model, optimizer=optimizer)
+
+    assert ("optim/param_step_norm" in metrics) == step_norms
+    expected = {
+        "optim/angular_lr/matrix": math.sqrt(0.4),
+        "optim/angular_lr/grad_free": 0.0,
+    }
+    angular_metrics = {
+        k: v for k, v in metrics.items() if k.startswith("optim/angular_lr")
+    }
+    assert angular_metrics == pytest.approx(expected if angular_lr else {})
 
 
 def test_non_finite_loss_not_guarded_here():
@@ -504,6 +560,7 @@ def _moe_on_step(tracker, model, opt, step):
     scaler = torch.amp.GradScaler(enabled=False)
     tracker.snapshot_pre_step(model, step, scaler)
     tracker.on_train_step(
+        step=step,
         loss=2.0,
         grad_norm=0.5,
         model=model,

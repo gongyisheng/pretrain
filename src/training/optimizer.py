@@ -54,7 +54,7 @@ class AdamHOptimizer(torch.optim.Adam):
         super().add_param_group(param_group)
         param_names = param_group.get("param_names")
         if all(
-            _is_hyperball_param(
+            is_hyperball_param(
                 param_names[index] if param_names is not None else "", param
             )
             for index, param in enumerate(param_group["params"])
@@ -80,7 +80,6 @@ class AdamHOptimizer(torch.optim.Adam):
                 if param.grad.layout != torch.strided:
                     raise RuntimeError("AdamH does not support sparse gradients")
                 name = param_names[index] if param_names is not None else ""
-                is_hyperball_param = _is_hyperball_param(name, param)
                 # Keep moments and projection arithmetic at least float32.
                 dtype = torch.promote_types(param.dtype, torch.float32)
                 state = self.state[param]
@@ -88,7 +87,7 @@ class AdamHOptimizer(torch.optim.Adam):
                     state["step"] = 0
                     state["exp_avg"] = torch.zeros_like(param, dtype=dtype)
                     state["exp_avg_sq"] = torch.zeros_like(param, dtype=dtype)
-                if "radius" not in state and is_hyperball_param:
+                if "radius" not in state and is_hyperball_param(name, param):
                     state["radius"] = torch.linalg.vector_norm(
                         param, dim=(-2, -1), keepdim=True, dtype=dtype
                     )
@@ -102,7 +101,7 @@ class AdamHOptimizer(torch.optim.Adam):
                 step = state["step"]
                 bias_correction = 1 - beta1**step
                 denom = exp_avg_sq.sqrt().div_(math.sqrt(1 - beta2**step)).add_(eps)
-                if not is_hyperball_param:
+                if not is_hyperball_param(name, param):
                     weight = param.to(dtype=dtype)
                     if weight_decay != 0.0:
                         weight.mul_(1 - lr * weight_decay)
@@ -235,7 +234,7 @@ def _is_muon_param(name: str, param: torch.nn.Parameter) -> bool:
     )
 
 
-def _is_hyperball_param(name: str, param: torch.nn.Parameter) -> bool:
+def is_hyperball_param(name: str, param: torch.nn.Parameter) -> bool:
     return _is_muon_param(name, param) and "ln" not in name and "bias" not in name
 
 
@@ -435,7 +434,7 @@ class MuonHOptimizer(MuonOptimizer):
         super().add_param_group(param_group)
         param_names = param_group.get("param_names")
         if all(
-            _is_hyperball_param(
+            is_hyperball_param(
                 param_names[index] if param_names is not None else "", param
             )
             for index, param in enumerate(param_group["params"])
@@ -634,7 +633,7 @@ def build_optimizer(
                 break
         is_no_decay = param.ndim < 2 or "ln" in param_name or "bias" in param_name
         if muon_optimizer is MuonHOptimizer:
-            use_muon = _is_hyperball_param(param_name, param)
+            use_muon = is_hyperball_param(param_name, param)
         elif muon_name == "muons":
             use_muon = _is_muons_param(param)
         else:
