@@ -113,7 +113,7 @@ def test_log_train_assembles_and_dispatches_on_cadence():
     assert d is not None
     assert d["train/loss"] == 2.0
     assert d["grad/norm/total"] == 0.5
-    assert d["optim/lr"] == pytest.approx(3e-4)  # read from optimizer
+    assert d["lr/scheduled"] == pytest.approx(3e-4)  # read from optimizer
     assert "perf/tokens_per_sec" in d and "perf/step_time_ms" in d
     assert "train/perplexity" in d  # pretrain
     # dispatched exactly once, at the given step
@@ -271,14 +271,12 @@ def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_
     assert [step for step, _ in tracker.logger.logs] == [2, 4]
     # Step 2 applied lr=1/8, with sqrt(v_hat)=1.5. AMP skipped step 4.
     if log_effective_lr:
-        assert tracker.logger.logs[0][1]["optim/adam_eff_lr"] == 0.0625
+        assert tracker.logger.logs[0][1]["lr/adam_eff_lr"] == 0.0625
     else:
-        assert "optim/adam_eff_lr" not in tracker.logger.logs[0][1]
-    assert "optim/adam_eff_lr" not in tracker.logger.logs[1][1]
-    assert ("optim/angular_lr/0" in tracker.logger.logs[0][1]) == log_angular_lr
-    assert not any(
-        key.startswith("optim/angular_lr") for key in tracker.logger.logs[1][1]
-    )
+        assert "lr/adam_eff_lr" not in tracker.logger.logs[0][1]
+    assert "lr/adam_eff_lr" not in tracker.logger.logs[1][1]
+    assert ("lr/angular_lr/0" in tracker.logger.logs[0][1]) == log_angular_lr
+    assert not any(key.startswith("lr/angular_lr") for key in tracker.logger.logs[1][1])
 
 
 @pytest.mark.parametrize("step_norms", [True, False])
@@ -314,11 +312,11 @@ def test_metrics_collector_log_train_angular_lr(step_norms, angular_lr):
 
     assert ("optim/param_step_norm" in metrics) == step_norms
     expected = {
-        "optim/angular_lr/matrix": math.sqrt(0.4),
-        "optim/angular_lr/grad_free": 0.0,
+        "lr/angular_lr/matrix": math.sqrt(0.4),
+        "lr/angular_lr/grad_free": 0.0,
     }
     angular_metrics = {
-        k: v for k, v in metrics.items() if k.startswith("optim/angular_lr")
+        k: v for k, v in metrics.items() if k.startswith("lr/angular_lr")
     }
     assert angular_metrics == pytest.approx(expected if angular_lr else {})
 

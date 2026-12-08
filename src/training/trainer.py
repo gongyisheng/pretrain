@@ -405,7 +405,7 @@ class Trainer:
             if log_dict is not None:
                 pbar.set_postfix(
                     loss=f"{log_dict['train/loss']:.4f}",
-                    lr=f"{log_dict['optim/lr']:.2e}",
+                    lr=f"{log_dict['lr/scheduled']:.2e}",
                     tok_s=f"{log_dict['perf/tokens_per_sec']:.0f}",
                 )
 

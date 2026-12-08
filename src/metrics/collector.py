@@ -234,8 +234,9 @@ class MetricsCollector:
             "train/loss": loss,
             "train/flops": self._flops_per_token * self.total_tokens,
             "train/total_tokens": self.total_tokens,
+            # lr
+            "lr/scheduled": lr,
             # optim
-            "optim/lr": lr,
             "optim/grad_clip_ratio": self._grad_clip_steps
             / max(self._steps_since_log, 1),
             "optim/loss_scale": self._loss_scale,
@@ -285,10 +286,10 @@ class MetricsCollector:
             d["optim/variance_norm"] = self._variance_norm
         if self._effective_lr:
             for name, value in self._effective_lr.items():
-                d[f"optim/{name}"] = value
+                d[f"lr/{name}"] = value
         if self._angular_lr:
             for name, value in self._angular_lr.items():
-                d[f"optim/angular_lr/{name}"] = value
+                d[f"lr/angular_lr/{name}"] = value
 
         # Per-layer gradient norms (grads still live: zero_grad runs next step)
         if self.config.logging.log_grad_norms:
