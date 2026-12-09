@@ -18,9 +18,6 @@ from src.utils.config import (
     QuantizationConfig,
 )
 
-MUON_CLASSES = ["muon", "muonc", "muons", "muonh"]
-ADAM_CLASSES = ["adamw", "adamc", "adamh"]
-
 
 SCALE_TENSORS = ("weight", "act", "grad_out")
 QUANTIZATION_ENABLED = [False, True]
@@ -138,11 +135,28 @@ MINIMAL_CONFIG = {
         "eval_steps": 2,
     },
     "optimizer": {
-        "optimizer_cls": "adamw",
+        "optimizer_cls": "composite",
         "lr": 1e-3,
         "lr_scheduler_cls": "cosine_decay",
         "lr_scheduler_kwargs": {"warmup_steps": 2, "min_lr": 1e-4},
-        "optimizer_kwargs": {"betas": [0.9, 0.95], "eps": 1e-8, "weight_decay": 0.1},
+        "optimizer_kwargs": {
+            "matrix": {
+                "optimizer_cls": "adamw",
+                "optimizer_kwargs": {
+                    "betas": [0.9, 0.95],
+                    "eps": 1e-8,
+                    "weight_decay": 0.1,
+                },
+            },
+            "fallback": {
+                "optimizer_cls": "adamw",
+                "optimizer_kwargs": {
+                    "betas": [0.9, 0.95],
+                    "eps": 1e-8,
+                    "weight_decay": 0.1,
+                },
+            },
+        },
     },
     "logging": {"wandb_project": "test", "wandb_run_name": "test", "log_every": 1},
 }
@@ -398,40 +412,31 @@ def test_config_to_dict_rotation_roundtrip(tmp_path):
 
 
 def test_load_config_optimizer_defaults(tmp_path):
+    assert OptimizerConfig().optimizer_cls == "composite"
     raw = copy.deepcopy(MINIMAL_CONFIG)
     del raw["optimizer"]
     config = load_config(_write_yaml(tmp_path, raw)).optimizer
-    assert (config.optimizer_cls, config.lr) == ("adamw", 5e-4)
+    assert (config.optimizer_cls, config.lr) == ("composite", 5e-4)
     assert config.optimizer_kwargs == {
-        "betas": (0.9, 0.99),
-        "eps": 1e-8,
-        "fused": True,
-        "weight_decay": 0.1,
-    }
-
-
-@pytest.mark.parametrize("muon_cls", MUON_CLASSES)
-@pytest.mark.parametrize("adam_cls", ADAM_CLASSES)
-def test_load_config_optimizer_nested_kwargs(tmp_path, muon_cls, adam_cls):
-    raw = copy.deepcopy(MINIMAL_CONFIG)
-    raw["optimizer"] = {
-        "optimizer_cls": "muonadam",
-        "lr": 1e-3,
-        "optimizer_kwargs": {
-            "muon_cls": muon_cls,
-            "muon_kwargs": {"eps": "1e-6", "weight_decay": "2e-2"},
-            "adam_cls": adam_cls,
-            "adam_kwargs": {"eps": "1e-7", "weight_decay": "3e-2"},
+        "matrix": {
+            "optimizer_cls": "adamw",
+            "optimizer_kwargs": {
+                "betas": (0.9, 0.99),
+                "eps": 1e-8,
+                "fused": True,
+                "weight_decay": 0.1,
+            },
+        },
+        "fallback": {
+            "optimizer_cls": "adamw",
+            "optimizer_kwargs": {
+                "betas": (0.9, 0.99),
+                "eps": 1e-8,
+                "fused": True,
+                "weight_decay": 0.1,
+            },
         },
     }
-    config = load_config(_write_yaml(tmp_path, raw)).optimizer
-    assert config.optimizer_kwargs["muon_cls"] == muon_cls
-    assert config.optimizer_kwargs["muon_kwargs"]["eps"] == 1e-6
-    assert config.optimizer_kwargs["muon_kwargs"]["weight_decay"] == 2e-2
-    assert config.optimizer_kwargs["adam_cls"] == adam_cls
-    assert config.optimizer_kwargs["adam_kwargs"]["eps"] == 1e-7
-    assert config.optimizer_kwargs["adam_kwargs"]["weight_decay"] == 3e-2
-    assert config.optimizer_kwargs["adam_kwargs"]["fused"] is (adam_cls != "adamh")
 
 
 def test_load_config_overrides(tmp_path):
@@ -445,8 +450,8 @@ def test_load_config_overrides(tmp_path):
         _write_yaml(tmp_path, config_data),
         overrides=[
             "optimizer.lr=3e-4",
-            "optimizer.optimizer_kwargs.weight_decay=3e-2",
-            "optimizer.optimizer_kwargs.fused=false",
+            "optimizer.optimizer_kwargs.matrix.optimizer_kwargs.weight_decay=3e-2",
+            "optimizer.optimizer_kwargs.fallback.optimizer_kwargs.fused=false",
             "training.batch_size=8",
             "training.mixed_precision=no",
             "quantization.dtype.weight.dgrad=bf16",
@@ -459,8 +464,14 @@ def test_load_config_overrides(tmp_path):
         ],
     )
     assert config.optimizer.lr == 3e-4
-    assert config.optimizer.optimizer_kwargs["weight_decay"] == 3e-2
-    assert config.optimizer.optimizer_kwargs["fused"] is False
+    assert (
+        config.optimizer.optimizer_kwargs["matrix"]["optimizer_kwargs"]["weight_decay"]
+        == 3e-2
+    )
+    assert (
+        config.optimizer.optimizer_kwargs["fallback"]["optimizer_kwargs"]["fused"]
+        is False
+    )
     assert config.training.batch_size == 8
     assert config.training.mixed_precision == "no"
     assert config.quantization.enabled_after_steps == 2
@@ -506,8 +517,11 @@ tokenizer_training:
   method_kwargs:
     eval_num_docs: '100'
 optimizer:
+  optimizer_cls: composite
   optimizer_kwargs:
-    eps: 1e-7
+    matrix:
+      optimizer_kwargs:
+        eps: 1e-7
   lr_scheduler_kwargs:
     warmup_steps: '2'
     min_lr: 1e-5
@@ -520,7 +534,7 @@ optimizer:
     assert cfg.model.pos_emb_kwargs["rope_theta"] == 10000.0
     assert cfg.model.residual_kwargs["scale"] == 2
     assert cfg.tokenizer_training.method_kwargs["eval_num_docs"] == 100
-    assert cfg.optimizer.optimizer_kwargs["eps"] == 1e-7
+    assert cfg.optimizer.optimizer_kwargs["matrix"]["optimizer_kwargs"]["eps"] == 1e-7
     assert cfg.optimizer.lr_scheduler_kwargs == {"warmup_steps": 2, "min_lr": 1e-5}
 
 
@@ -1208,128 +1222,118 @@ def test_load_config_optimizer_scheduler_bounds(tmp_path):
 OPTIMIZER_DEFAULT_CASES = [
     ("adamw", {"betas": (0.9, 0.99), "eps": 1e-8, "fused": True, "weight_decay": 0.1}),
     ("adamc", {"betas": (0.9, 0.99), "eps": 1e-8, "fused": True, "weight_decay": 0.1}),
-    ("adamh", {"betas": (0.9, 0.99), "eps": 1e-8, "fused": False, "weight_decay": 0.1}),
     ("lion", {"betas": (0.9, 0.99), "foreach": True, "weight_decay": 0.1}),
-    (
-        "muonadam",
-        {
-            "muon_cls": "muon",
-            "muon_kwargs": {
-                "momentum": 0.95,
-                "nesterov": True,
-                "adjust_lr_fn": "match_rms_adamw",
-                "eps": 1e-8,
-                "weight_decay": 0.1,
-            },
-            "adam_cls": "adamw",
-            "adam_kwargs": {
-                "betas": (0.9, 0.99),
-                "eps": 1e-8,
-                "fused": True,
-                "weight_decay": 0.1,
-            },
-        },
-    ),
 ]
 
 
-@pytest.mark.parametrize("case", OPTIMIZER_DEFAULT_CASES)
-def test_optimizer_config_defaults(case):
-    from src.utils.config import OptimizerConfig
-
-    optimizer_cls, expected = case
-    # Unset kwargs get the pretraining-tuned defaults for the selected optimizer.
-    assert OptimizerConfig(optimizer_cls, lr=1e-3).optimizer_kwargs == expected
-    if optimizer_cls == "adamh":
-        assert (
-            OptimizerConfig(
-                optimizer_cls, lr=1e-3, optimizer_kwargs={"fused": False}
-            ).optimizer_kwargs
-            == expected
-        )
-    if optimizer_cls == "muonadam":
-        return
-    # An explicit value wins, except AdamH always disables fusion.
+@pytest.mark.parametrize("role", ["matrix", "fallback"])
+@pytest.mark.parametrize("optimizer_cls, expected", OPTIMIZER_DEFAULT_CASES)
+def test_optimizer_config_role_defaults(role, optimizer_cls, expected):
+    config = OptimizerConfig(
+        "composite", lr=1e-3, optimizer_kwargs={role: {"optimizer_cls": optimizer_cls}}
+    )
+    assert config.optimizer_kwargs[role]["optimizer_kwargs"] == expected
+    # An explicit value wins.
     for key in expected:
-        value = True if (optimizer_cls, key) == ("adamh", "fused") else "set"
-        cfg = OptimizerConfig(optimizer_cls, lr=1e-3, optimizer_kwargs={key: value})
+        value = "set"
+        cfg = OptimizerConfig(
+            "composite",
+            lr=1e-3,
+            optimizer_kwargs={
+                role: {
+                    "optimizer_cls": optimizer_cls,
+                    "optimizer_kwargs": {key: value},
+                }
+            },
+        )
         expected_kwargs = {**expected, key: value}
-        if (optimizer_cls, key) == ("adamh", "fused"):
-            expected_kwargs["fused"] = False
-        assert cfg.optimizer_kwargs == expected_kwargs
+        assert cfg.optimizer_kwargs[role]["optimizer_kwargs"] == expected_kwargs
 
 
-@pytest.mark.parametrize("muon_cls", MUON_CLASSES)
-@pytest.mark.parametrize("adam_cls", ADAM_CLASSES)
-def test_optimizer_config_muon_nested_kwargs(muon_cls, adam_cls):
-    from src.utils.config import OptimizerConfig
-
-    adam_kwargs = {"betas": (0.8, 0.9), "fused": False}
-    cfg = OptimizerConfig(
-        "muonadam",
-        lr=1e-3,
+@pytest.mark.parametrize("options", [{}, {"fused": False}, {"fused": True}])
+def test_optimizer_config_adamh_matrix_defaults(options):
+    config = OptimizerConfig(
+        "composite",
         optimizer_kwargs={
-            "muon_cls": muon_cls,
-            "muon_kwargs": {"momentum": 0.8, "ns_steps": 3},
-            "adam_cls": adam_cls,
-            "adam_kwargs": adam_kwargs.copy(),
+            "matrix": {"optimizer_cls": "adamh", "optimizer_kwargs": options}
         },
     )
 
-    assert cfg.optimizer_kwargs == {
-        "muon_cls": muon_cls,
-        "muon_kwargs": {
-            "momentum": 0.8,
-            "ns_steps": 3,
-            "nesterov": True,
-            "adjust_lr_fn": None if muon_cls == "muonh" else "match_rms_adamw",
-            "eps": 1e-8,
-            "weight_decay": 0.1,
-        },
-        "adam_cls": adam_cls,
-        "adam_kwargs": {**adam_kwargs, "eps": 1e-8, "weight_decay": 0.1},
+    assert config.optimizer_kwargs["matrix"]["optimizer_kwargs"] == {
+        "betas": (0.9, 0.99),
+        "eps": 1e-8,
+        "weight_decay": 0.1,
+        "fused": False,
     }
 
 
-INVALID_MUON_KWARGS_CASES = [
-    (
-        "muon_kwargs",
-        None,
-        {
-            "momentum": 0.95,
-            "nesterov": True,
-            "adjust_lr_fn": "match_rms_adamw",
-            "eps": 1e-8,
-            "weight_decay": 0.1,
+@pytest.mark.parametrize(
+    "optimizer_cls", ["sgd", "muonadam", "adamh", "adamw", "adamc", "lion"]
+)
+def test_optimizer_config_raise_error(optimizer_cls):
+    with pytest.raises(ValueError):
+        OptimizerConfig(optimizer_cls)
+
+
+def test_load_config_composite(tmp_path):
+    raw = copy.deepcopy(MINIMAL_CONFIG)
+    raw["optimizer"] = {
+        "optimizer_cls": "composite",
+        "optimizer_kwargs": {
+            "unused_option": True,
+            "matrix": {
+                "optimizer_cls": "muonh",
+                "optimizer_kwargs": {"ns_steps": 3, "eps": "1e-6"},
+                "unused_option": True,
+            },
+            "fallback": {"optimizer_cls": "lion", "unused_option": True},
         },
-    ),
-    (
-        "adam_kwargs",
-        "invalid",
-        {"betas": (0.9, 0.99), "eps": 1e-8, "fused": True, "weight_decay": 0.1},
-    ),
+    }
+    path = _write_yaml(tmp_path, raw)
+    kwargs = load_config(path).optimizer.optimizer_kwargs
+    assert set(kwargs) == {"matrix", "fallback"}
+    assert set(kwargs["matrix"]) == {"optimizer_cls", "optimizer_kwargs"}
+    assert set(kwargs["fallback"]) == {"optimizer_cls", "optimizer_kwargs"}
+    assert kwargs["matrix"]["optimizer_kwargs"]["adjust_lr_fn"] is None
+    assert kwargs["matrix"]["optimizer_kwargs"]["ns_steps"] == 3
+    assert kwargs["matrix"]["optimizer_kwargs"]["eps"] == 1e-6
+    assert kwargs["fallback"]["optimizer_kwargs"]["foreach"] is True
+
+    shared = {"optimizer_kwargs": {"weight_decay": 0.2}}
+    raw["optimizer"]["optimizer_kwargs"] = {"matrix": shared, "fallback": shared}
+    path = _write_yaml(tmp_path, raw)
+    defaults = load_config(path).optimizer.optimizer_kwargs
+    assert defaults["matrix"]["optimizer_cls"] == "adamw"
+    assert defaults["fallback"]["optimizer_cls"] == "adamw"
+    for role in ("matrix", "fallback"):
+        assert defaults[role]["optimizer_kwargs"] == {
+            "weight_decay": 0.2,
+            "betas": (0.9, 0.99),
+            "eps": 1e-8,
+            "fused": True,
+        }
+    override = "optimizer.optimizer_kwargs.fallback.optimizer_cls=adamc"
+    assert (
+        load_config(path, [override]).optimizer.optimizer_kwargs["fallback"][
+            "optimizer_cls"
+        ]
+        == "adamc"
+    )
+
+
+INVALID_COMPOSITE_KWARGS = [
+    {"matrix": {"optimizer_cls": "muon"}},
+    {"matrix": {"optimizer_cls": "composite"}},
+    {"matrix": {"optimizer_kwargs": []}},
+    {"fallback": {"optimizer_cls": "muonw"}},
+    {"fallback": {"optimizer_cls": "adamh"}},
 ]
 
 
-@pytest.mark.parametrize("case", INVALID_MUON_KWARGS_CASES)
-def test_optimizer_config_muon_nested_kwargs_invalid(case):
-    from src.utils.config import OptimizerConfig
-
-    key, value, expected = case
-    cfg = OptimizerConfig("muonadam", lr=1e-3, optimizer_kwargs={key: value})
-
-    assert cfg.optimizer_kwargs[key] == expected
-
-
-def test_optimizer_config_raise_error():
-    from src.utils.config import OptimizerConfig
-
+@pytest.mark.parametrize("kwargs", INVALID_COMPOSITE_KWARGS)
+def test_optimizer_config_composite_raise_error(kwargs):
     with pytest.raises(ValueError):
-        OptimizerConfig("sgd", lr=1e-3)
-    with pytest.raises(ValueError):
-        OptimizerConfig("muonadam", lr=1e-3, optimizer_kwargs={"muon_cls": "adamc"})
-    with pytest.raises(ValueError):
-        OptimizerConfig("muonadam", lr=1e-3, optimizer_kwargs={"adam_cls": "lion"})
+        OptimizerConfig("composite", optimizer_kwargs=kwargs)
 
 
 TRAINING_CONFIG_ERRORS = [

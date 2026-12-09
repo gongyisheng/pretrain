@@ -11,6 +11,26 @@ if TYPE_CHECKING:
 AdamWOptimizer = torch.optim.AdamW
 
 
+def _is_matrix(name: str, param: torch.nn.Parameter) -> bool:
+    """Exclude bias vectors even when experts stack them in a 2-D tensor."""
+    return param.ndim >= 2 and "bias" not in name
+
+
+def is_hidden_matrix(name: str, param: torch.nn.Parameter) -> bool:
+    """Select hidden weight matrices, including stacked expert weights."""
+    return _is_matrix(name, param) and not any(
+        part in name for part in ("emb", "lm_head", "router")
+    )
+
+
+def _is_hidden_matrix_group(param_group: dict) -> bool:
+    names = param_group.get("param_names")
+    return all(
+        is_hidden_matrix(names[index] if names is not None else "", param)
+        for index, param in enumerate(param_group["params"])
+    )
+
+
 class AdamCOptimizer(torch.optim.AdamW):
     """AdamC with corrected decay for selected groups. https://arxiv.org/abs/2506.02285"""
 
@@ -50,16 +70,12 @@ def _hyperball_step(
 class AdamHOptimizer(torch.optim.Adam):
     """Adam on fixed Frobenius spheres. https://arxiv.org/abs/2606.16899"""
 
+    selects_matrix = staticmethod(is_hidden_matrix)
+
     def add_param_group(self, param_group):
         super().add_param_group(param_group)
-        param_names = param_group.get("param_names")
-        if all(
-            is_hyperball_param(
-                param_names[index] if param_names is not None else "", param
-            )
-            for index, param in enumerate(param_group["params"])
-        ):
-            param_group["weight_decay"] = 0.0
+        if _is_hidden_matrix_group(param_group):
+            param_group.update(weight_decay=0.0)
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -72,14 +88,11 @@ class AdamHOptimizer(torch.optim.Adam):
             lr = group["lr"]
             beta1, beta2 = group["betas"]
             eps = group["eps"]
-            weight_decay = group["weight_decay"]
-            param_names = group.get("param_names")
-            for index, param in enumerate(group["params"]):
+            for param in group["params"]:
                 if param.grad is None:
                     continue
                 if param.grad.layout != torch.strided:
                     raise RuntimeError("AdamH does not support sparse gradients")
-                name = param_names[index] if param_names is not None else ""
                 # Keep moments and projection arithmetic at least float32.
                 dtype = torch.promote_types(param.dtype, torch.float32)
                 state = self.state[param]
@@ -87,7 +100,6 @@ class AdamHOptimizer(torch.optim.Adam):
                     state["step"] = 0
                     state["exp_avg"] = torch.zeros_like(param, dtype=dtype)
                     state["exp_avg_sq"] = torch.zeros_like(param, dtype=dtype)
-                if "radius" not in state and is_hyperball_param(name, param):
                     state["radius"] = torch.linalg.vector_norm(
                         param, dim=(-2, -1), keepdim=True, dtype=dtype
                     )
@@ -99,18 +111,8 @@ class AdamHOptimizer(torch.optim.Adam):
                 if lr == 0.0:
                     continue
                 step = state["step"]
-                bias_correction = 1 - beta1**step
                 denom = exp_avg_sq.sqrt().div_(math.sqrt(1 - beta2**step)).add_(eps)
-                if not is_hyperball_param(name, param):
-                    weight = param.to(dtype=dtype)
-                    if weight_decay != 0.0:
-                        weight.mul_(1 - lr * weight_decay)
-                    weight.addcdiv_(exp_avg, denom, value=-lr / bias_correction)
-                    if weight is not param:
-                        param.copy_(weight)
-                    continue
-
-                direction = exp_avg.div(denom).div_(bias_correction)
+                direction = exp_avg.div(denom).div_(1 - beta1**step)
                 _hyperball_step(
                     param, direction, state["radius"], lr, torch.finfo(dtype).tiny
                 )
@@ -132,13 +134,6 @@ class AdamHOptimizer(torch.optim.Adam):
                         self.state[param][key] = saved_state[key].to(
                             device=param.device, dtype=dtype, copy=True
                         )
-
-
-ADAM_OPTIMIZER_REGISTRY = {
-    "adamw": AdamWOptimizer,
-    "adamc": AdamCOptimizer,
-    "adamh": AdamHOptimizer,
-}
 
 
 class LionOptimizer(torch.optim.Optimizer):
@@ -224,30 +219,6 @@ class LionOptimizer(torch.optim.Optimizer):
         return loss
 
 
-def _is_muon_param(name: str, param: torch.nn.Parameter) -> bool:
-    """Select matrices other than embeddings, the output head, and routers."""
-    return (
-        param.ndim >= 2
-        and "emb" not in name
-        and "lm_head" not in name
-        and "router" not in name
-    )
-
-
-def is_hyperball_param(name: str, param: torch.nn.Parameter) -> bool:
-    return _is_muon_param(name, param) and "ln" not in name and "bias" not in name
-
-
-def _is_muons_param(param: torch.nn.Parameter) -> bool:
-    """Select every matrix parameter."""
-    return param.ndim >= 2
-
-
-def _is_corrected_weight_decay_param(name: str, param: torch.nn.Parameter) -> bool:
-    """Select matrix weights other than embeddings and the output head."""
-    return param.ndim >= 2 and "emb" not in name and "lm_head" not in name
-
-
 def adjust_muon_lr(
     lr: float, adjust_lr_fn: str | None, dim_out: int, dim_in: int
 ) -> float:
@@ -296,6 +267,8 @@ def _newton_schulz(grad, ns_coefficients, max_batch_elems, ns_steps, eps):
 
 class MuonOptimizer(torch.optim.Optimizer):
     """Muon for 2D and batched MoE matrices. https://kellerjordan.github.io/posts/muon/"""
+
+    selects_matrix = staticmethod(is_hidden_matrix)
 
     def __init__(
         self,
@@ -378,6 +351,12 @@ class MuonOptimizer(torch.optim.Optimizer):
         return loss
 
 
+class MuonSOptimizer(MuonOptimizer):
+    """Apply Muon to all weight matrices, including embeddings, heads, and routers."""
+
+    selects_matrix = staticmethod(_is_matrix)
+
+
 class MuonCOptimizer(MuonOptimizer):
     """Muon with corrected weight decay. https://arxiv.org/abs/2506.02285"""
 
@@ -432,13 +411,7 @@ class MuonHOptimizer(MuonOptimizer):
 
     def add_param_group(self, param_group):
         super().add_param_group(param_group)
-        param_names = param_group.get("param_names")
-        if all(
-            is_hyperball_param(
-                param_names[index] if param_names is not None else "", param
-            )
-            for index, param in enumerate(param_group["params"])
-        ):
+        if _is_hidden_matrix_group(param_group):
             param_group.update(weight_decay=0.0, adjust_lr_fn=None)
 
     @torch.no_grad()
@@ -506,51 +479,79 @@ class MuonHOptimizer(MuonOptimizer):
                     )
 
 
-MUON_OPTIMIZER_REGISTRY = {
-    "muon": MuonOptimizer,
+FALLBACK_OPTIMIZER_REGISTRY = {
+    "adamw": AdamWOptimizer,
+    "adamc": AdamCOptimizer,
+    "lion": LionOptimizer,
+}
+
+MATRIX_OPTIMIZER_REGISTRY = {
+    "adamw": AdamWOptimizer,
+    "adamc": AdamCOptimizer,
+    "adamh": AdamHOptimizer,
+    "lion": LionOptimizer,
+    "muonw": MuonOptimizer,
     "muonc": MuonCOptimizer,
-    "muons": MuonOptimizer,
+    "muons": MuonSOptimizer,
     "muonh": MuonHOptimizer,
 }
 
 
-class MuonAdamOptimizer:
-    """Muon variants for selected matrices and an Adam variant for other weights.
-
-    Muon: https://kellerjordan.github.io/posts/muon/
-    MuonS: https://openreview.net/forum?id=ppmyFtr9EW
-    """
+class CompositeOptimizer:
+    """Run separate optimizers for matrix and fallback parameter partitions."""
 
     def __init__(
         self,
-        muon_groups,
-        adam_groups,
+        matrix_groups,
+        fallback_groups,
         lr: float,
-        muon_cls: str = "muon",
-        muon_kwargs: dict | None = None,
-        adam_cls: str = "adamw",
-        adam_kwargs: dict | None = None,
+        matrix_cls: str = "adamw",
+        matrix_kwargs: dict | None = None,
+        fallback_cls: str = "adamw",
+        fallback_kwargs: dict | None = None,
     ):
-        muon_optimizer_cls = MUON_OPTIMIZER_REGISTRY.get(muon_cls)
-        if muon_optimizer_cls is None:
-            raise ValueError(f"unknown Muon optimizer: {muon_cls!r}")
-        adam_optimizer_cls = ADAM_OPTIMIZER_REGISTRY.get(adam_cls)
-        if adam_optimizer_cls is None:
-            raise ValueError(f"unknown Adam companion: {adam_cls!r}")
-        if muon_groups or adam_groups:
-            muon_groups = muon_groups or [{"params": [], "max_lr": lr}]
-            adam_groups = adam_groups or [{"params": [], "max_lr": lr}]
-        self.muon_cls = muon_cls
-        muon_kwargs = {} if muon_kwargs is None else muon_kwargs
-        self.muon = muon_optimizer_cls(muon_groups, lr=lr, **muon_kwargs)
-        self.adam_cls = adam_cls
-        adam_kwargs = {} if adam_kwargs is None else adam_kwargs
-        self.adam = adam_optimizer_cls(adam_groups, lr=lr, **adam_kwargs)
-        self._optimizers = [self.muon, self.adam]
+        self.matrix_optimizer_cls = MATRIX_OPTIMIZER_REGISTRY.get(matrix_cls)
+        if self.matrix_optimizer_cls is None:
+            raise ValueError(f"unknown matrix optimizer: {matrix_cls!r}")
+        self.fallback_optimizer_cls = FALLBACK_OPTIMIZER_REGISTRY.get(fallback_cls)
+        if self.fallback_optimizer_cls is None:
+            raise ValueError(f"unknown fallback optimizer: {fallback_cls!r}")
+        matrix_groups = list(matrix_groups)
+        fallback_groups = list(fallback_groups)
+        if matrix_groups or fallback_groups:
+            matrix_groups = matrix_groups or [{"params": [], "max_lr": lr}]
+            fallback_groups = fallback_groups or [{"params": [], "max_lr": lr}]
+        self.matrix_cls = matrix_cls
+        matrix_kwargs = {} if matrix_kwargs is None else matrix_kwargs
+        self.matrix = self.matrix_optimizer_cls(matrix_groups, lr=lr, **matrix_kwargs)
+        self.fallback_cls = fallback_cls
+        fallback_kwargs = {} if fallback_kwargs is None else fallback_kwargs
+        self.fallback = self.fallback_optimizer_cls(
+            fallback_groups, lr=lr, **fallback_kwargs
+        )
+        self._optimizers = [self.matrix, self.fallback]
+
+        selects_matrix = getattr(
+            self.matrix_optimizer_cls, "selects_matrix", is_hidden_matrix
+        )
+        matrix_params = set()
+        for group in self.matrix.param_groups:
+            names = group.get("param_names")
+            for index, param in enumerate(group["params"]):
+                name = names[index] if names is not None else ""
+                if not selects_matrix(name, param):
+                    raise ValueError(f"ineligible parameter for {matrix_cls}: {name!r}")
+                matrix_params.add(param)
+        if any(
+            param in matrix_params
+            for group in self.fallback.param_groups
+            for param in group["params"]
+        ):
+            raise ValueError("a parameter cannot belong to both optimizer roles")
 
     @property
     def param_groups(self):
-        return self.muon.param_groups + self.adam.param_groups
+        return self.matrix.param_groups + self.fallback.param_groups
 
     @property
     def state(self):
@@ -561,7 +562,10 @@ class MuonAdamOptimizer:
 
     @torch.no_grad()
     def step(self, closure=None):
-        loss = closure() if closure is not None else None
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
         for opt in self._optimizers:
             opt.step()
         return loss
@@ -572,54 +576,58 @@ class MuonAdamOptimizer:
 
     def state_dict(self):
         return {
-            "muon": self.muon.state_dict(),
-            "muon_cls": self.muon_cls,
-            "adam": self.adam.state_dict(),
-            "adam_cls": self.adam_cls,
+            "matrix": self.matrix.state_dict(),
+            "matrix_cls": self.matrix_cls,
+            "fallback": self.fallback.state_dict(),
+            "fallback_cls": self.fallback_cls,
         }
 
     def load_state_dict(self, state_dict):
-        saved_muon_cls = state_dict["muon_cls"]
-        if saved_muon_cls != self.muon_cls:
+        saved_matrix_cls = state_dict["matrix_cls"]
+        if saved_matrix_cls != self.matrix_cls:
             raise ValueError(
-                f"checkpoint Muon optimizer {saved_muon_cls!r} does not match "
-                f"configured optimizer {self.muon_cls!r}"
+                f"checkpoint matrix optimizer {saved_matrix_cls!r} does not match "
+                f"configured optimizer {self.matrix_cls!r}"
             )
-        saved_adam_cls = state_dict["adam_cls"]
-        if saved_adam_cls != self.adam_cls:
+        saved_fallback_cls = state_dict["fallback_cls"]
+        if saved_fallback_cls != self.fallback_cls:
             raise ValueError(
-                f"checkpoint Adam companion {saved_adam_cls!r} does not match "
-                f"configured companion {self.adam_cls!r}"
+                f"checkpoint fallback optimizer {saved_fallback_cls!r} does not match "
+                f"configured optimizer {self.fallback_cls!r}"
             )
-        self.muon.load_state_dict(state_dict["muon"])
-        self.adam.load_state_dict(state_dict["adam"])
-
-
-OPTIMIZER_REGISTRY = {
-    **ADAM_OPTIMIZER_REGISTRY,
-    "lion": LionOptimizer,
-    "muonadam": MuonAdamOptimizer,
-}
+        for role, optimizer in zip(("matrix", "fallback"), self._optimizers):
+            saved_groups = state_dict[role]["param_groups"]
+            groups = optimizer.param_groups
+            if len(saved_groups) != len(groups):
+                raise ValueError(f"checkpoint {role} parameter groups do not match")
+            for saved, current in zip(saved_groups, groups):
+                if len(saved["params"]) != len(current["params"]) or (
+                    "param_names" in saved
+                    and "param_names" in current
+                    and saved["param_names"] != current["param_names"]
+                ):
+                    raise ValueError(
+                        f"checkpoint {role} parameter assignment does not match"
+                    )
+        self.matrix.load_state_dict(state_dict["matrix"])
+        self.fallback.load_state_dict(state_dict["fallback"])
 
 
 def build_optimizer(
     model: torch.nn.Module, config: "TrainConfig"
-) -> torch.optim.Optimizer:
+) -> CompositeOptimizer:
     """Build optimizer groups with decay and per-parameter learning-rate multipliers.
 
     The first matching `lr_mult` regex sets each parameter's multiplier.
     """
-    optimizer_name = config.optimizer.optimizer_cls
     kwargs = config.optimizer.optimizer_kwargs
-    if optimizer_name == "muonadam":
-        muon_name = kwargs["muon_cls"]
-        muon_optimizer = MUON_OPTIMIZER_REGISTRY[muon_name]
-        default_optimizer = ADAM_OPTIMIZER_REGISTRY[kwargs["adam_cls"]]
-    else:
-        muon_name = None
-        muon_optimizer = None
-        default_optimizer = OPTIMIZER_REGISTRY[optimizer_name]
-    corrected_optimizers = (AdamCOptimizer, MuonCOptimizer)
+    matrix = kwargs["matrix"]
+    fallback = kwargs["fallback"]
+    matrix_name = matrix["optimizer_cls"]
+    fallback_name = fallback["optimizer_cls"]
+    selects_matrix = getattr(
+        MATRIX_OPTIMIZER_REGISTRY[matrix_name], "selects_matrix", is_hidden_matrix
+    )
     patterns = [(re.compile(k), k) for k in config.optimizer.lr_mult.keys()]
     groups: dict = {}
 
@@ -631,32 +639,32 @@ def build_optimizer(
             if rx.search(param_name):
                 matched = key
                 break
-        is_no_decay = param.ndim < 2 or "ln" in param_name or "bias" in param_name
-        if muon_optimizer is MuonHOptimizer:
-            use_muon = is_hyperball_param(param_name, param)
-        elif muon_name == "muons":
-            use_muon = _is_muons_param(param)
-        else:
-            use_muon = muon_optimizer is not None and _is_muon_param(param_name, param)
-        param_optimizer = muon_optimizer if use_muon else default_optimizer
+        is_no_decay = not _is_matrix(param_name, param)
+        use_matrix_optimizer = selects_matrix(param_name, param)
+        param_optimizer = matrix_name if use_matrix_optimizer else fallback_name
         use_corrected_weight_decay = (
-            param_optimizer in corrected_optimizers
+            param_optimizer in ("adamc", "muonc")
             and not is_no_decay
-            and _is_corrected_weight_decay_param(param_name, param)
+            and is_hidden_matrix(param_name, param)
         )
         group_params = groups.setdefault(
-            (matched, is_no_decay, param_optimizer, use_corrected_weight_decay),
+            (
+                matched,
+                is_no_decay,
+                use_corrected_weight_decay,
+                use_matrix_optimizer,
+            ),
             [],
         )
         group_params.append((param_name, param))
 
-    muon_groups = []
-    param_groups = []
+    matrix_groups = []
+    fallback_groups = []
     for (
         matched,
         is_no_decay,
-        group_optimizer,
         use_corrected_weight_decay,
+        use_matrix_optimizer,
     ), params in groups.items():
         mult = config.optimizer.lr_mult.get(matched, 1.0)
         peak_lr = config.optimizer.lr * mult
@@ -668,22 +676,20 @@ def build_optimizer(
         }
         if is_no_decay:
             group["weight_decay"] = 0.0
-        if group_optimizer is muon_optimizer:
-            muon_groups.append(group)
+        if use_matrix_optimizer:
+            matrix_groups.append(group)
         else:
-            param_groups.append(group)
+            fallback_groups.append(group)
 
-    if optimizer_name == "muonadam":
-        return MuonAdamOptimizer(
-            muon_groups,
-            param_groups,
-            lr=config.optimizer.lr,
-            muon_cls=kwargs["muon_cls"],
-            muon_kwargs=kwargs["muon_kwargs"],
-            adam_cls=kwargs["adam_cls"],
-            adam_kwargs=kwargs["adam_kwargs"],
-        )
-    return default_optimizer(param_groups, lr=config.optimizer.lr, **kwargs)
+    return CompositeOptimizer(
+        matrix_groups,
+        fallback_groups,
+        lr=config.optimizer.lr,
+        matrix_cls=matrix_name,
+        matrix_kwargs=matrix["optimizer_kwargs"],
+        fallback_cls=fallback_name,
+        fallback_kwargs=fallback["optimizer_kwargs"],
+    )
 
 
 class DecayScheduler:

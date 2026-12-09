@@ -42,16 +42,26 @@ training:
   intra_doc_masking: false
 
 optimizer:
-  optimizer_cls: lion
+  optimizer_cls: composite
   lr: 3e-4
   lr_scheduler_cls: constant
   lr_scheduler_kwargs:
     warmup_steps: 0
   optimizer_kwargs:
-    weight_decay: 0.1
-    betas:
-    - 0.9
-    - 0.98
+    matrix:
+      optimizer_cls: lion
+      optimizer_kwargs:
+        weight_decay: 0.1
+        betas:
+        - 0.9
+        - 0.98
+    fallback:
+      optimizer_cls: lion
+      optimizer_kwargs:
+        weight_decay: 0.1
+        betas:
+        - 0.9
+        - 0.98
 
 logging:
   wandb_project: pretrain-grokking

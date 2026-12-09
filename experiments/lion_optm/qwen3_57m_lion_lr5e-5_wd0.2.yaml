@@ -38,17 +38,27 @@ training:
   eval_steps: 200
 
 optimizer:
-  optimizer_cls: lion
+  optimizer_cls: composite
   lr: 5e-5
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
     warmup_steps: 1000
     min_lr: 5e-6
   optimizer_kwargs:
-    weight_decay: 0.2
-    betas:
-    - 0.9
-    - 0.99
+    matrix:
+      optimizer_cls: lion
+      optimizer_kwargs:
+        weight_decay: 0.2
+        betas:
+        - 0.9
+        - 0.99
+    fallback:
+      optimizer_cls: lion
+      optimizer_kwargs:
+        weight_decay: 0.2
+        betas:
+        - 0.9
+        - 0.99
 
 logging:
   wandb_project: pretrain-lion-optm

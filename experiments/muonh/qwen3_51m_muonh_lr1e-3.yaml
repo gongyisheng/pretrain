@@ -48,27 +48,29 @@ training:
   eval_steps: 100
 
 optimizer:
-  optimizer_cls: muonadam
+  optimizer_cls: composite
   lr: 1e-3
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
     warmup_steps: 1500
     min_lr: 1e-5
   optimizer_kwargs:
-    muon_cls: muonh
-    muon_kwargs:
-      weight_decay: 0.0
-      momentum: 0.99
-      nesterov: true
-      adjust_lr_fn: null
-      eps: 1e-8
-    adam_cls: adamw
-    adam_kwargs:
-      weight_decay: 0.1
-      betas:
-      - 0.9
-      - 0.99
-      eps: 1e-8
+    matrix:
+      optimizer_cls: muonh
+      optimizer_kwargs:
+        weight_decay: 0.0
+        momentum: 0.99
+        nesterov: true
+        adjust_lr_fn: null
+        eps: 1e-8
+    fallback:
+      optimizer_cls: adamw
+      optimizer_kwargs:
+        weight_decay: 0.1
+        betas:
+        - 0.9
+        - 0.99
+        eps: 1e-8
 
 logging:
   wandb_project: pretrain-muonh

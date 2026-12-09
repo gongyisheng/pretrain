@@ -13,6 +13,7 @@ from src.metrics.quant import (
     reset_quantization_stats,
     set_quantization_monitoring_status,
 )
+from src.training.optimizer import CompositeOptimizer
 from src.utils.config import TrainConfig
 from src.utils.tracking_utils import WandbLogger
 
@@ -164,7 +165,7 @@ class MetricsCollector:
         loss: float,
         grad_norm: float,
         model: torch.nn.Module,
-        optimizer: torch.optim.Optimizer,
+        optimizer: CompositeOptimizer,
         scaler: torch.amp.GradScaler,
         aux_loss: torch.Tensor | None = None,
     ) -> None:
@@ -210,7 +211,7 @@ class MetricsCollector:
         self,
         step: int,
         model: torch.nn.Module,
-        optimizer: torch.optim.Optimizer,
+        optimizer: CompositeOptimizer,
     ) -> dict[str, float] | None:
         """On a log-cadence step: assemble the train log_dict, dispatch it to
         the logger, reset window counters, and return the dict (for the pbar).

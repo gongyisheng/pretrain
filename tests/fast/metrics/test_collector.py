@@ -16,7 +16,11 @@ from src.metrics.convert import apply_activation_monitoring
 from src.metrics.functional import compute_activation_norm
 from src.metrics.quant import QuantizationStats
 from src.model import build_model
-from src.training.optimizer import ConstantLRScheduler
+from src.training.optimizer import (
+    CompositeOptimizer,
+    ConstantLRScheduler,
+    build_optimizer,
+)
 from src.utils.config import ModelConfig, TrainConfig
 
 
@@ -71,7 +75,7 @@ def _linear_setup():
     """A tiny model + optimizer + disabled scaler with grads populated."""
     model = torch.nn.Linear(8, 256)
     model(torch.randn(4, 8)).sum().backward()
-    opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
+    opt = CompositeOptimizer([model.weight], [model.bias], lr=3e-4)
     scaler = torch.amp.GradScaler(enabled=False)
     return model, opt, scaler
 
@@ -243,16 +247,21 @@ def test_step_norms_absent_when_disabled():
 @pytest.mark.parametrize("log_angular_lr", [True, False])
 def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_lr):
     tracker, _ = _tracker(
-        _cfg(log_every=2, log_optimizer_step_norms=False, log_angular_lr=log_angular_lr)
+        _cfg(
+            log_every=2,
+            log_optimizer_step_norms=False,
+            log_effective_lr=log_effective_lr,
+            log_angular_lr=log_angular_lr,
+        )
     )
-    if not log_effective_lr:
-        tracker.config.logging.log_effective_lr = False
     weight = torch.nn.Parameter(torch.ones(1, 1))
     model = torch.nn.ParameterList([weight])
-    optimizer = torch.optim.AdamW(
+    optimizer = CompositeOptimizer(
         [{"params": [weight], "lr": 0.5, "max_lr": 1.0}],
-        betas=(0.5, 0.5),
-        eps=0.5,
+        [],
+        lr=0.5,
+        matrix_cls="adamw",
+        matrix_kwargs={"betas": (0.5, 0.5), "eps": 0.5},
     )
     scheduler = ConstantLRScheduler(optimizer, warmup_steps=8, max_lr=1.0)
     scaler = torch.amp.GradScaler(weight.device.type, init_scale=4.0)
@@ -287,6 +296,9 @@ def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_
 @pytest.mark.parametrize("angular_lr", [True, False])
 def test_metrics_collector_log_train_angular_lr(step_norms, angular_lr):
     cfg = _cfg(log_every=1, log_optimizer_step_norms=step_norms)
+    cfg.optimizer.lr = 3.0
+    for role in cfg.optimizer.optimizer_kwargs.values():
+        role["optimizer_kwargs"]["weight_decay"] = 0.0
     if not angular_lr:
         cfg.logging.log_angular_lr = False
     tracker, _ = _tracker(cfg)
@@ -301,11 +313,11 @@ def test_metrics_collector_log_train_angular_lr(step_norms, angular_lr):
     model.register_parameter(
         "frozen", torch.nn.Parameter(torch.tensor([[3.0, 4.0]]), requires_grad=False)
     )
-    optimizer = torch.optim.SGD(model.parameters(), lr=1.0)
+    optimizer = build_optimizer(model, tracker.config)
     scaler = torch.amp.GradScaler(enabled=False)
     for name, param in model.named_parameters():
         if name == "matrix":
-            param.grad = torch.tensor([[3.0, -1.0]])
+            param.grad = torch.tensor([[1.0, 0.0]])
         elif name != "grad_free" and param.requires_grad:
             param.grad = torch.zeros_like(param)
 
@@ -318,6 +330,7 @@ def test_metrics_collector_log_train_angular_lr(step_norms, angular_lr):
     expected = {
         "lr/angular_lr/matrix": math.sqrt(0.4),
         "lr/angular_lr/grad_free": 0.0,
+        "lr/angular_lr/ln_matrix": 0.0,
     }
     angular_metrics = {
         k: v for k, v in metrics.items() if k.startswith("lr/angular_lr")
@@ -556,7 +569,7 @@ def test_train_moe_maxvio_logged_per_layer():
     cfg.logging.log_every = 1
     tracker = MetricsCollector(cfg, device="cpu", logger=FakeLogger())
     model = build_model(cfg)
-    opt = torch.optim.SGD(model.parameters(), lr=1e-3)
+    opt = build_optimizer(model, cfg)
 
     tracker.train_begin()
     blocks = _moe_blocks(model)
@@ -579,7 +592,7 @@ def test_train_moe_unrouted_logged_per_layer():
     cfg.logging.log_every = 1
     tracker = MetricsCollector(cfg, device="cpu", logger=FakeLogger())
     model = build_model(cfg)
-    opt = torch.optim.SGD(model.parameters(), lr=1e-3)
+    opt = build_optimizer(model, cfg)
 
     tracker.train_begin()
     blocks = _moe_blocks(model)
@@ -601,7 +614,7 @@ def test_train_moe_maxvio_uses_latest_step():
     cfg.logging.log_every = 2
     tracker = MetricsCollector(cfg, device="cpu", logger=FakeLogger())
     model = build_model(cfg)
-    opt = torch.optim.SGD(model.parameters(), lr=1e-3)
+    opt = build_optimizer(model, cfg)
 
     tracker.train_begin()
     block = _moe_blocks(model)[0]
@@ -709,7 +722,7 @@ def test_moe_maxvio_labels_skip_dense_layer():
     cfg.logging.log_every = 1
     tracker = MetricsCollector(cfg, device="cpu", logger=FakeLogger())
     built = build_model(cfg)
-    opt = torch.optim.SGD(built.parameters(), lr=1e-3)
+    opt = build_optimizer(built, cfg)
 
     # --- train ---
     tracker.train_begin()
@@ -1078,7 +1091,7 @@ def test_forwards_between_windows_are_discarded_not_logged():
     collector.train_step_begin(model, 0)
     model(torch.randn(4, 8))
     collector.log_train(
-        step=1, model=model, optimizer=torch.optim.SGD(model.parameters(), lr=0.1)
+        step=1, model=model, optimizer=build_optimizer(model, collector.config)
     )
     model(torch.randn(9, 8))  # stands in for the eval loop
     collector.train_step_begin(model, 1)
@@ -1093,7 +1106,7 @@ def test_log_train_emits_norm_keys_without_mutating_the_model():
     model(torch.randn(4, 8))
     before = model[0].act_stats.count.item()
     logged = collector.log_train(
-        step=1, model=model, optimizer=torch.optim.SGD(model.parameters(), lr=0.1)
+        step=1, model=model, optimizer=build_optimizer(model, collector.config)
     )
     assert "train-act/norm/0" in logged
     assert logged["train-act/norm/0"] > 0
@@ -1104,6 +1117,6 @@ def test_log_train_omits_norm_keys_when_disabled():
     collector, _ = _tracker(_cfg(log_every=1, log_activation_norms=False))
     model = _act_model()
     logged = collector.log_train(
-        step=1, model=model, optimizer=torch.optim.SGD(model.parameters(), lr=0.1)
+        step=1, model=model, optimizer=build_optimizer(model, collector.config)
     )
     assert not [k for k in logged if k.startswith("train-act/norm/")]

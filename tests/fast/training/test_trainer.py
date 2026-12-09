@@ -79,9 +79,18 @@ def _tiny_config(tmp_dir):
             eval_steps=2,
         ),
         optimizer=OptimizerConfig(
-            "adamw",
+            "composite",
             lr=1e-3,
-            optimizer_kwargs={"weight_decay": 0.0},
+            optimizer_kwargs={
+                "matrix": {
+                    "optimizer_cls": "adamw",
+                    "optimizer_kwargs": {"weight_decay": 0.0},
+                },
+                "fallback": {
+                    "optimizer_cls": "adamw",
+                    "optimizer_kwargs": {"weight_decay": 0.0},
+                },
+            },
             lr_scheduler_cls="cosine_decay",
             lr_scheduler_kwargs={"warmup_steps": 1, "min_lr": 1e-4},
         ),
@@ -131,9 +140,18 @@ def _tiny_moe_config(tmp_dir):
             eval_steps=2,
         ),
         optimizer=OptimizerConfig(
-            "adamw",
+            "composite",
             lr=1e-3,
-            optimizer_kwargs={"weight_decay": 0.0},
+            optimizer_kwargs={
+                "matrix": {
+                    "optimizer_cls": "adamw",
+                    "optimizer_kwargs": {"weight_decay": 0.0},
+                },
+                "fallback": {
+                    "optimizer_cls": "adamw",
+                    "optimizer_kwargs": {"weight_decay": 0.0},
+                },
+            },
             lr_scheduler_cls="cosine_decay",
             lr_scheduler_kwargs={"warmup_steps": 1, "min_lr": 1e-4},
         ),

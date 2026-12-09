@@ -17,12 +17,10 @@ from src.model import build_model
 from src.training.optimizer import (
     AdamCOptimizer,
     AdamHOptimizer,
-    AdamWOptimizer,
     LionOptimizer,
     MuonOptimizer,
-    MuonCOptimizer,
     MuonHOptimizer,
-    MuonAdamOptimizer,
+    CompositeOptimizer,
     build_optimizer,
     build_scheduler,
     ConstantDecayScheduler,
@@ -30,8 +28,6 @@ from src.training.optimizer import (
     CosineDecayScheduler,
 )
 
-MUON_CLASSES = ["muon", "muonc", "muons", "muonh"]
-ADAM_CLASSES = ["adamw", "adamc", "adamh"]
 HYPERBALL_NOOP_CASES = ["zero_lr", "missing_gradient"]
 
 
@@ -43,7 +39,7 @@ HYPERBALL_NOOP_CASES = ["zero_lr", "missing_gradient"]
 def _make_cfg(
     tie: bool = False,
     lr_mult: dict | None = None,
-    optimizer_cls: str = "adamw",
+    role_optimizer_cls: str = "adamw",
 ) -> TrainConfig:
     cfg = TrainConfig()
     cfg.max_seq_len = 128
@@ -60,11 +56,18 @@ def _make_cfg(
         tie_word_embeddings=tie,
     )
     cfg.optimizer = OptimizerConfig(
-        optimizer_cls,
+        "composite",
         lr=1e-3,
         lr_mult=lr_mult if lr_mult is not None else {"lm_head": 1.0},
         lr_scheduler_cls="cosine_decay",
         lr_scheduler_kwargs={"warmup_steps": 10, "min_lr": 1e-4},
+        optimizer_kwargs={
+            "matrix": {"optimizer_cls": role_optimizer_cls, "optimizer_kwargs": {}},
+            "fallback": {
+                "optimizer_cls": role_optimizer_cls,
+                "optimizer_kwargs": {},
+            },
+        },
     )
     cfg.training.max_steps = 100
     return cfg
@@ -305,14 +308,16 @@ def test_adamc_step_zero_lr_group():
 
 
 def test_build_optimizer_dispatches_to_adamc():
-    cfg = _make_cfg(tie=False, optimizer_cls="adamc")
+    cfg = _make_cfg(tie=False, role_optimizer_cls="adamc")
     cfg.optimizer.lr = 2e-3
     cfg.optimizer.lr_mult = {"q_proj": 0.5, "lm_head": 1.0}
     cfg.model.residual_cls = "attn_res"
     model = build_model(cfg)
     optimizer = build_optimizer(model, cfg)
 
-    assert isinstance(optimizer, AdamCOptimizer)
+    assert isinstance(optimizer, CompositeOptimizer)
+    assert isinstance(optimizer.matrix, AdamCOptimizer)
+    assert isinstance(optimizer.fallback, AdamCOptimizer)
     groups_by_param = {
         id(param): group
         for group in optimizer.param_groups
@@ -338,15 +343,17 @@ def test_build_optimizer_dispatches_to_adamc():
 def test_build_optimizer_adamc_corrects_matrix_outside_blocks():
     model = torch.nn.Module()
     model.register_parameter("matrix", torch.nn.Parameter(torch.empty(4, 4)))
-    cfg = _make_cfg(optimizer_cls="adamc")
+    cfg = _make_cfg(role_optimizer_cls="adamc")
     optimizer = build_optimizer(model, cfg)
 
-    assert optimizer.param_groups[0]["use_corrected_weight_decay"]
+    assert optimizer.matrix.param_groups[0]["use_corrected_weight_decay"]
 
 
 def test_build_optimizer_adamc_raise_error():
-    cfg = _make_cfg(tie=False, optimizer_cls="adamc")
-    cfg.optimizer.optimizer_kwargs["max_lr"] = cfg.optimizer.lr * 2
+    cfg = _make_cfg(tie=False, role_optimizer_cls="adamc")
+    cfg.optimizer.optimizer_kwargs["matrix"]["optimizer_kwargs"]["max_lr"] = (
+        cfg.optimizer.lr * 2
+    )
 
     with pytest.raises(TypeError):
         build_optimizer(build_model(cfg), cfg)
@@ -354,7 +361,14 @@ def test_build_optimizer_adamc_raise_error():
 
 def test_build_optimizer_adamc_corrects_moe_weights():
     cfg = _make_moe_cfg(False)
-    cfg.optimizer = OptimizerConfig("adamc", lr=1e-3)
+    cfg.optimizer = OptimizerConfig(
+        "composite",
+        lr=1e-3,
+        optimizer_kwargs={
+            "matrix": {"optimizer_cls": "adamc", "optimizer_kwargs": {}},
+            "fallback": {"optimizer_cls": "adamc", "optimizer_kwargs": {}},
+        },
+    )
     model = build_model(cfg)
     optimizer = build_optimizer(model, cfg)
     groups_by_param = {
@@ -367,7 +381,7 @@ def test_build_optimizer_adamc_corrects_moe_weights():
     for name, param in model.named_parameters():
         if "expert_" in name and param.ndim == 3:
             assert groups_by_param[id(param)]["use_corrected_weight_decay"]
-    assert groups_by_param[id(params["blocks.0.mlp.router.gate.weight"])][
+    assert not groups_by_param[id(params["blocks.0.mlp.router.gate.weight"])][
         "use_corrected_weight_decay"
     ]
 
@@ -497,11 +511,14 @@ def test_all_params_covered_exactly_once():
 
 
 def test_build_optimizer():
-    cfg = _make_cfg(optimizer_cls="lion")
-    cfg.optimizer.optimizer_kwargs["weight_decay"] = 0.3
+    cfg = _make_cfg(role_optimizer_cls="lion")
+    for role in ("matrix", "fallback"):
+        cfg.optimizer.optimizer_kwargs[role]["optimizer_kwargs"]["weight_decay"] = 0.3
     model = build_model(cfg)
     optimizer = build_optimizer(model, cfg)
-    assert isinstance(optimizer, LionOptimizer)
+    assert isinstance(optimizer, CompositeOptimizer)
+    assert isinstance(optimizer.matrix, LionOptimizer)
+    assert isinstance(optimizer.fallback, LionOptimizer)
     for group in optimizer.param_groups:
         for name, param in zip(group["param_names"], group["params"], strict=True):
             assert model.get_parameter(name) is param
@@ -514,48 +531,224 @@ def test_build_optimizer():
     assert groups_by_param[id(model.blocks[0].norm1.weight)]["weight_decay"] == 0.0
 
 
-@pytest.mark.parametrize("muon_cls", MUON_CLASSES)
-def test_build_optimizer_muon_nested_kwargs(muon_cls):
-    cfg = _make_cfg(tie=False, optimizer_cls="muonadam")
-    cfg.optimizer.optimizer_kwargs["muon_cls"] = muon_cls
-    cfg.optimizer.optimizer_kwargs["muon_kwargs"] = {
-        "momentum": 0.8,
-        "nesterov": False,
-        "ns_steps": 3,
-        "adjust_lr_fn": "original",
-        "eps": 1e-7,
-    }
-    cfg.optimizer.optimizer_kwargs["adam_kwargs"] = {
-        "betas": (0.8, 0.9),
-        "eps": 1e-7,
-        "fused": False,
-    }
-    opt = build_optimizer(build_model(cfg), cfg)
-
-    assert opt.muon.param_groups[0]["momentum"] == 0.8
-    assert not opt.muon.param_groups[0]["nesterov"]
-    assert opt.muon.param_groups[0]["ns_steps"] == 3
-    assert opt.muon.param_groups[0]["adjust_lr_fn"] == (
-        None if muon_cls == "muonh" else "original"
-    )
-    assert opt.muon.param_groups[0]["eps"] == 1e-7
-    assert opt.adam.defaults["betas"] == (0.8, 0.9)
-    assert opt.adam.defaults["eps"] == 1e-7
-    assert opt.adam.defaults["fused"] is False
-
-
-def test_build_optimizer_muon_ignores_unknown_kwargs():
-    cfg = _make_cfg(tie=False, optimizer_cls="muonadam")
-    cfg.optimizer = OptimizerConfig(
-        "muonadam", lr=1e-3, optimizer_kwargs={"betas": (0.9, 0.95)}
+@pytest.mark.parametrize("matrix_cls", ["muonw", "muonh"])
+def test_build_optimizer_composite_nested_kwargs(matrix_cls):
+    cfg = _make_cfg(tie=False)
+    cfg.optimizer.optimizer_kwargs.update(
+        {
+            "matrix": {
+                "optimizer_cls": matrix_cls,
+                "optimizer_kwargs": {
+                    "momentum": 0.8,
+                    "nesterov": False,
+                    "ns_steps": 3,
+                    "adjust_lr_fn": "original",
+                    "eps": 1e-7,
+                },
+            },
+            "fallback": {
+                "optimizer_cls": "adamw",
+                "optimizer_kwargs": {
+                    "betas": (0.8, 0.9),
+                    "eps": 1e-7,
+                    "fused": False,
+                },
+            },
+        }
     )
     opt = build_optimizer(build_model(cfg), cfg)
 
-    assert isinstance(opt, MuonAdamOptimizer)
+    assert opt.matrix.param_groups[0]["momentum"] == 0.8
+    assert not opt.matrix.param_groups[0]["nesterov"]
+    assert opt.matrix.param_groups[0]["ns_steps"] == 3
+    assert opt.matrix.param_groups[0]["adjust_lr_fn"] == (
+        None if matrix_cls == "muonh" else "original"
+    )
+    assert opt.matrix.param_groups[0]["eps"] == 1e-7
+    assert opt.fallback.defaults["betas"] == (0.8, 0.9)
+    assert opt.fallback.defaults["eps"] == 1e-7
+    assert opt.fallback.defaults["fused"] is False
+
+
+COMPOSITE_MATRIX_CASES = [
+    (
+        "muons",
+        {
+            "block.proj.weight",
+            "block.experts",
+            "emb.weight",
+            "lm_head.weight",
+            "router.weight",
+        },
+    ),
+    ("muonw", {"block.proj.weight", "block.experts"}),
+    ("muonc", {"block.proj.weight", "block.experts"}),
+    ("muonh", {"block.proj.weight", "block.experts"}),
+    ("adamh", {"block.proj.weight", "block.experts"}),
+    ("lion", {"block.proj.weight", "block.experts"}),
+    ("adamw", {"block.proj.weight", "block.experts"}),
+    ("adamc", {"block.proj.weight", "block.experts"}),
+]
+
+
+@pytest.mark.parametrize("case", COMPOSITE_MATRIX_CASES)
+def test_build_optimizer_composite_matrix_optimizer(case):
+    matrix_cls, expected = case
+    cfg = TrainConfig(
+        optimizer=OptimizerConfig(
+            "composite",
+            optimizer_kwargs={
+                "matrix": {"optimizer_cls": matrix_cls},
+                "fallback": {"optimizer_cls": "lion"},
+            },
+        )
+    )
+    model = torch.nn.Module()
+    model.block = torch.nn.Module()
+    model.block.proj = torch.nn.Linear(3, 2)
+    model.block.experts = torch.nn.Parameter(torch.ones(2, 3, 4))
+    model.emb = torch.nn.Embedding(2, 3)
+    model.lm_head = torch.nn.Linear(3, 2, bias=False)
+    model.router = torch.nn.Linear(3, 2, bias=False)
+    model.matrix_bias = torch.nn.Parameter(torch.ones(2, 3))
+    model.frozen = torch.nn.Parameter(torch.ones(2, 3), requires_grad=False)
+    optimizer = build_optimizer(model, cfg)
+    assert optimizer.matrix_optimizer_cls is type(optimizer.matrix)
+    assert optimizer.fallback_optimizer_cls is type(optimizer.fallback)
+    for child, names in (
+        (optimizer.matrix, expected),
+        (
+            optimizer.fallback,
+            set(dict(model.named_parameters())) - expected - {"frozen"},
+        ),
+    ):
+        assert {
+            name
+            for group in child.param_groups
+            for name in group.get("param_names", [])
+        } == names
+
+
+@pytest.mark.parametrize("change", ["matrix_cls", "fallback_cls"])
+def test_compositeoptimizer_load_state_dict_raise_error(change):
+    model = torch.nn.Module()
+    model.left = torch.nn.Parameter(torch.ones(2, 3))
+    model.right = torch.nn.Parameter(torch.ones(2, 3))
+    cfg = TrainConfig(
+        optimizer=OptimizerConfig(
+            "composite",
+            optimizer_kwargs={
+                "matrix": {"optimizer_cls": "muonw"},
+            },
+        )
+    )
+    optimizer = build_optimizer(model, cfg)
+    for param in model.parameters():
+        param.grad = torch.ones_like(param)
+    optimizer.step()
+    restored_cfg = OptimizerConfig(
+        "composite",
+        optimizer_kwargs={
+            "matrix": {"optimizer_cls": "muons" if change == "matrix_cls" else "muonw"},
+            "fallback": {
+                "optimizer_cls": "adamc" if change == "fallback_cls" else "adamw"
+            },
+        },
+    )
+    restored = build_optimizer(model, TrainConfig(optimizer=restored_cfg))
+    with pytest.raises(ValueError):
+        restored.load_state_dict(optimizer.state_dict())
+    assert not restored.state
+
+
+@pytest.mark.parametrize(
+    "case", ["overlap", "invalid_matrix", "adamh_fallback", "vector"]
+)
+def test_compositeoptimizer_raise_error(case):
+    matrix = torch.nn.Parameter(torch.ones(3) if case == "vector" else torch.ones(2, 3))
+    fallback = matrix if case == "overlap" else torch.nn.Parameter(torch.ones(3))
+    with pytest.raises(ValueError):
+        CompositeOptimizer(
+            [matrix],
+            [fallback],
+            lr=1e-3,
+            matrix_cls="invalid" if case == "invalid_matrix" else "adamh",
+            fallback_cls="adamh" if case == "adamh_fallback" else "adamw",
+        )
+
+
+def test_compositeoptimizer_step_closure():
+    matrix = torch.nn.Parameter(torch.ones(2, 3))
+    bias = torch.nn.Parameter(torch.ones(3))
+    optimizer = CompositeOptimizer(
+        [matrix],
+        [bias],
+        lr=1e-3,
+        matrix_kwargs={"weight_decay": 0.0},
+        fallback_kwargs={"fused": False, "weight_decay": 0.0},
+    )
+    calls = 0
+
+    def closure():
+        nonlocal calls
+        calls += 1
+        loss = matrix.square().sum() + bias.square().sum()
+        loss.backward()
+        return loss
+
+    loss = optimizer.step(closure)
+
+    assert calls == 1
+    assert loss.item() == 9.0
+    assert not torch.equal(matrix, torch.ones_like(matrix))
+    assert not torch.equal(bias, torch.ones_like(bias))
+
+
+@pytest.mark.parametrize("fallback_cls", ["adamw", "adamc"])
+def test_build_optimizer_composite_fallback(fallback_cls):
+    model = torch.nn.Module()
+    model.attn = torch.nn.Linear(2, 2)
+    model.mlp = torch.nn.Linear(2, 2)
+    model.router = torch.nn.Linear(2, 2, bias=False)
+    model.token_emb = torch.nn.Embedding(3, 2)
+    model.lm_head = torch.nn.Linear(2, 3, bias=False)
+    cfg = TrainConfig(
+        optimizer=OptimizerConfig(
+            "composite",
+            lr=0.2,
+            lr_scheduler_kwargs={"warmup_steps": 2},
+            optimizer_kwargs={
+                "matrix": {"optimizer_cls": "adamh"},
+                "fallback": {
+                    "optimizer_cls": fallback_cls,
+                    "optimizer_kwargs": {"weight_decay": 0.4, "fused": False},
+                },
+            },
+        )
+    )
+    optimizer = build_optimizer(model, cfg)
+    with torch.no_grad():
+        for param in model.parameters():
+            param.fill_(1)
+            param.grad = torch.zeros_like(param)
+    build_scheduler(optimizer, cfg).step()
+    optimizer.step()
+    for param, expected in (
+        (model.mlp.bias, 1.0),
+        (model.token_emb.weight, 0.96),
+        (model.lm_head.weight, 0.96),
+        (model.router.weight, 0.96),
+    ):
+        assert torch.equal(param, torch.full_like(param, expected))
+    assert "radius" in optimizer.matrix.state[model.attn.weight]
+    assert "radius" in optimizer.matrix.state[model.mlp.weight]
+    for param in (model.token_emb.weight, model.lm_head.weight, model.router.weight):
+        assert param in optimizer.fallback.state
+        assert "radius" not in optimizer.fallback.state[param]
 
 
 def _make_moe_cfg(tie: bool) -> TrainConfig:
-    cfg = _make_cfg(tie=tie, optimizer_cls="muonadam")
+    cfg = _make_cfg(tie=tie)
     cfg.model = ModelConfig(
         d_model=cfg.model.d_model,
         n_layers=cfg.model.n_layers,
@@ -579,6 +772,7 @@ def _make_moe_cfg(tie: bool) -> TrainConfig:
                     "n_shared_experts": 1,
                     "intermediate_size": 32,
                     "activation_cls": "swiglu",
+                    "bias": True,
                 },
             }
         ],
@@ -586,147 +780,107 @@ def _make_moe_cfg(tie: bool) -> TrainConfig:
     return cfg
 
 
-@pytest.mark.parametrize("muon_cls", MUON_CLASSES)
-@pytest.mark.parametrize("adam_cls", ADAM_CLASSES)
+@pytest.mark.parametrize("matrix_cls", ["muonw", "muonc", "muons", "muonh", "adamh"])
+@pytest.mark.parametrize("fallback_cls", ["adamw", "adamc", "lion"])
 @pytest.mark.parametrize("lr_mult", [0.0, 0.5])
 @pytest.mark.parametrize("tie", [False, True])
-def test_build_optimizer_muonadam_groups(muon_cls, adam_cls, lr_mult, tie):
+def test_build_optimizer_composite_groups(matrix_cls, fallback_cls, lr_mult, tie):
     cfg = _make_moe_cfg(tie)
+    fallback_kwargs = {"weight_decay": 0.3}
+    if fallback_cls != "lion":
+        fallback_kwargs["fused"] = False
+    matrix_kwargs = {"weight_decay": 0.4}
     cfg.optimizer = OptimizerConfig(
-        "muonadam",
+        "composite",
         lr=cfg.optimizer.lr,
         lr_mult={"router": lr_mult, "q_proj": lr_mult, "expert_": lr_mult},
         optimizer_kwargs={
-            "muon_cls": muon_cls,
-            "muon_kwargs": {"weight_decay": 0.4},
-            "adam_cls": adam_cls,
-            "adam_kwargs": {"weight_decay": 0.3, "fused": False},
+            "matrix": {
+                "optimizer_cls": matrix_cls,
+                "optimizer_kwargs": matrix_kwargs,
+            },
+            "fallback": {
+                "optimizer_cls": fallback_cls,
+                "optimizer_kwargs": fallback_kwargs,
+            },
         },
     )
     model = build_model(cfg)
     model.matrix_bias = torch.nn.Parameter(torch.ones(2, 3))
     model.matrix_ln = torch.nn.Parameter(torch.ones(2, 3))
-    opt = build_optimizer(model, cfg)
-
-    assert isinstance(opt, MuonAdamOptimizer)
-    assert (
-        type(opt.muon)
-        is {
-            "muon": MuonOptimizer,
-            "muonc": MuonCOptimizer,
-            "muons": MuonOptimizer,
-            "muonh": MuonHOptimizer,
-        }[muon_cls]
-    )
-    if adam_cls == "adamh":
-        assert type(opt.adam) is AdamHOptimizer
-    else:
-        assert type(opt.adam) is (
-            AdamWOptimizer if adam_cls == "adamw" else AdamCOptimizer
-        )
-    assert opt.muon.param_groups[0]["ns_steps"] == 5
-    assert opt.muon.param_groups[0]["ns_coefficients"] == (3.4445, -4.7750, 2.0315)
+    optimizer = build_optimizer(model, cfg)
 
     groups_by_param = {
-        id(param): group for group in opt.param_groups for param in group["params"]
+        id(param): group
+        for group in optimizer.param_groups
+        for param in group["params"]
+    }
+    matrix_ids = {
+        id(param)
+        for group in optimizer.matrix.param_groups
+        for param in group["params"]
+    }
+    fallback_ids = {
+        id(param)
+        for group in optimizer.fallback.param_groups
+        for param in group["params"]
     }
     params = dict(model.named_parameters())
-    muon_ids = {
-        id(param) for group in opt.muon.param_groups for param in group["params"]
-    }
-    adam_ids = {
-        id(param) for group in opt.adam.param_groups for param in group["params"]
-    }
     trainable_ids = {id(param) for param in model.parameters() if param.requires_grad}
-    assert set(groups_by_param) == trainable_ids
-    assert sum(len(group["params"]) for group in opt.param_groups) == len(trainable_ids)
+    assert matrix_ids | fallback_ids == trainable_ids
+    assert not matrix_ids & fallback_ids
 
     q_proj = params["blocks.0.attn.q_proj.weight"]
     router = params["blocks.0.mlp.router.gate.weight"]
-    assert id(q_proj) in muon_ids
+    assert id(q_proj) in matrix_ids
     assert groups_by_param[id(q_proj)]["lr"] == cfg.optimizer.lr * lr_mult
     assert groups_by_param[id(q_proj)]["max_lr"] == cfg.optimizer.lr * lr_mult
     for projection in ("gate_proj", "up_proj"):
         shared = params[f"blocks.0.mlp.shared_expert.{projection}.weight"]
-        assert id(shared) in muon_ids
-    expected_matrix_ids = {
+        assert id(shared) in matrix_ids
+
+    expert_biases = [
+        param
+        for name, param in params.items()
+        if name.startswith("blocks.") and "expert_" in name and name.endswith("_bias")
+    ]
+    assert len(expert_biases) == 6
+
+    all_matrix_weights = {
         id(param)
-        for param in model.parameters()
-        if param.requires_grad and param.ndim >= 2
+        for name, param in model.named_parameters()
+        if param.requires_grad and param.ndim >= 2 and "bias" not in name
     }
-    selected_ids = muon_ids if muon_cls == "muons" else adam_ids
-    muon_decay = 0.0 if muon_cls == "muonh" else 0.4
-    assert id(router) in selected_ids
-    assert id(model.token_emb.weight) in selected_ids
-    assert id(model.lm_head.weight) in selected_ids
-    assert id(model.pos_emb.embedding.weight) in selected_ids
-    assert groups_by_param[id(q_proj)]["weight_decay"] == muon_decay
-    for param in (
+    special = (
         router,
         model.token_emb.weight,
         model.lm_head.weight,
         model.pos_emb.embedding.weight,
-    ):
-        assert groups_by_param[id(param)]["weight_decay"] == (
-            muon_decay if muon_cls == "muons" else 0.3
-        )
-    for param in (model.matrix_bias, model.matrix_ln):
-        assert id(param) in (adam_ids if muon_cls == "muonh" else muon_ids)
-        assert groups_by_param[id(param)]["weight_decay"] == 0.0
-    if muon_cls == "muons":
-        assert muon_ids == expected_matrix_ids
+    )
+    if matrix_cls == "muons":
+        assert matrix_ids == all_matrix_weights
+        assert all(id(param) in matrix_ids for param in special)
+    else:
+        assert all(id(param) in fallback_ids for param in special)
+    assert all(id(param) in fallback_ids for param in expert_biases)
+    assert id(model.matrix_bias) in fallback_ids
+    assert id(model.matrix_ln) in matrix_ids
+
+    matrix_decay = 0.0 if matrix_cls in ("muonh", "adamh") else 0.4
+    assert groups_by_param[id(q_proj)]["weight_decay"] == matrix_decay
+    assert groups_by_param[id(model.matrix_ln)]["weight_decay"] == matrix_decay
+    assert groups_by_param[id(model.ln_f.weight)]["weight_decay"] == 0.0
+    for param in special:
+        expected_decay = matrix_decay if matrix_cls == "muons" else 0.3
+        assert groups_by_param[id(param)]["weight_decay"] == expected_decay
     assert groups_by_param[id(q_proj)]["use_corrected_weight_decay"] == (
-        muon_cls == "muonc"
+        matrix_cls == "muonc"
     )
-    assert groups_by_param[id(router)]["use_corrected_weight_decay"] == (
-        muon_cls != "muons" and adam_cls == "adamc"
-    )
-    assert not groups_by_param[id(model.token_emb.weight)]["use_corrected_weight_decay"]
-    assert not groups_by_param[id(model.lm_head.weight)]["use_corrected_weight_decay"]
-    assert not groups_by_param[id(params["blocks.0.norm1.weight"])][
-        "use_corrected_weight_decay"
-    ]
+    assert not groups_by_param[id(router)]["use_corrected_weight_decay"]
 
-    expert_params = [
-        param for name, param in params.items() if "expert_" in name and param.ndim == 3
-    ]
-    assert expert_params
-    for param in expert_params:
-        assert id(param) in muon_ids
-        assert groups_by_param[id(param)]["use_corrected_weight_decay"] == (
-            muon_cls == "muonc"
-        )
-    for name, param in params.items():
-        if id(param) in muon_ids:
-            assert param.ndim >= 2
-            if muon_cls != "muons":
-                assert (
-                    "router" not in name and "emb" not in name and "lm_head" not in name
-                )
-
-    if muon_cls == "muonh":
-        for group in opt.muon.param_groups:
-            assert group["weight_decay"] == 0.0
-            assert group["adjust_lr_fn"] is None
-        if lr_mult == 0.0:
-            before = q_proj.detach().clone()
-            q_proj.grad = torch.ones_like(q_proj)
-            opt.step()
-            assert torch.equal(q_proj, before)
-
-    for group in opt.param_groups:
-        assert "use_muon" not in group
-        assert group["lr"] == group["max_lr"]
-
-    build_scheduler(opt, cfg).step()
-    assert groups_by_param[id(q_proj)]["lr"] == pytest.approx(
-        cfg.optimizer.lr * lr_mult / cfg.optimizer.lr_scheduler_kwargs["warmup_steps"]
-    )
-    assert groups_by_param[id(model.lm_head.weight)]["lr"] == pytest.approx(
-        cfg.optimizer.lr / cfg.optimizer.lr_scheduler_kwargs["warmup_steps"]
-    )
+    build_scheduler(optimizer, cfg).step()
     expected = {}
-    for group in opt.param_groups:
+    for group in optimizer.param_groups:
         lr = group["lr"]
         decay = group["weight_decay"]
         if group["use_corrected_weight_decay"] and lr != 0.0:
@@ -734,13 +888,9 @@ def test_build_optimizer_muonadam_groups(muon_cls, adam_cls, lr_mult, tie):
         for param in group["params"]:
             param.grad = torch.zeros_like(param)
             expected[id(param)] = param.detach() * (1 - lr * decay)
-    opt.step()
+    optimizer.step()
     for param in model.parameters():
         assert torch.equal(param, expected[id(param)])
-        if adam_cls == "adamh" and id(param) in adam_ids:
-            assert "radius" not in opt.adam.state[param]
-        if muon_cls == "muonh":
-            assert ("radius" in opt.state[param]) == (id(param) in muon_ids)
 
 
 def test_muon_2d_matches_torch_reference():
@@ -965,38 +1115,25 @@ def test_muonhoptimizer_add_param_group():
 def test_adamhoptimizer_step():
     initial = torch.tensor([[1.0, 2.0], [-2.0, 1.0]])
     projection = torch.nn.Parameter(initial.clone())
-    reference_projection = torch.nn.Parameter(initial.clone())
-    router = torch.nn.Parameter(torch.ones(2, 2))
-    lr, weight_decay, group_decay = 0.1, 0.5, 0.2
+    lr, weight_decay = 0.1, 0.5
     optimizer = AdamHOptimizer(
-        [
-            {
-                "params": [("proj.weight", projection), ("router.weight", router)],
-                "weight_decay": group_decay,
-            }
-        ],
-        lr=lr,
-        weight_decay=weight_decay,
+        [("proj.weight", projection)], lr=lr, weight_decay=weight_decay
     )
-    reference = AdamHOptimizer([reference_projection], lr=lr)
     projection.grad = torch.ones_like(projection)
-    reference_projection.grad = projection.grad.clone()
-    router.grad = torch.zeros_like(router)
 
     optimizer.step()
-    reference.step()
 
     radius = initial.norm(dim=(-2, -1), keepdim=True)
-    assert not torch.equal(projection, initial)
-    assert torch.equal(projection, reference_projection)
+    direction = projection.grad / projection.grad.norm(dim=(-2, -1), keepdim=True)
+    trial = initial - lr * radius * direction
+    expected = radius * trial / trial.norm(dim=(-2, -1), keepdim=True)
+    torch.testing.assert_close(projection, expected, atol=5.8e-6, rtol=0)
     assert torch.equal(optimizer.state[projection]["radius"], radius)
     torch.testing.assert_close(
         projection.norm(dim=(-2, -1), keepdim=True), radius, atol=5.8e-6, rtol=0
     )
     assert optimizer.defaults["weight_decay"] == weight_decay
-    assert optimizer.param_groups[0]["weight_decay"] == group_decay
-    assert torch.equal(router, torch.full_like(router, 1 - lr * group_decay))
-    assert "radius" not in optimizer.state[router]
+    assert optimizer.param_groups[0]["weight_decay"] == 0.0
 
 
 @pytest.mark.parametrize("case", HYPERBALL_NOOP_CASES)
@@ -1048,12 +1185,11 @@ def test_adamhoptimizer_state_dict_roundtrip():
     assert torch.equal(param, restored_param)
 
 
-def test_adamhoptimizer_add_param_group_weight_decay():
+def test_adamhoptimizer_add_param_group():
     initial = torch.ones(2, 2)
     original = torch.nn.Parameter(initial.clone())
     added = torch.nn.Parameter(initial.clone())
     router = torch.nn.Parameter(initial.clone())
-    reference_router = torch.nn.Parameter(initial.clone())
     lr, weight_decay, added_decay = 0.1, 0.4, 0.2
     optimizer = AdamHOptimizer(
         [("original.weight", original)], lr=lr, weight_decay=weight_decay
@@ -1064,9 +1200,6 @@ def test_adamhoptimizer_add_param_group_weight_decay():
             "weight_decay": added_decay,
         }
     )
-    reference = AdamHOptimizer(
-        [("router.weight", reference_router)], lr=lr, weight_decay=added_decay
-    )
 
     assert optimizer.defaults["weight_decay"] == weight_decay
     assert optimizer.param_groups[0]["weight_decay"] == 0.0
@@ -1074,117 +1207,25 @@ def test_adamhoptimizer_add_param_group_weight_decay():
     for param in (original, added, router):
         param.grad = torch.zeros_like(param)
     optimizer.step()
-    for param in (original, added):
+    for param in (original, added, router):
         assert torch.equal(param, initial)
         assert "radius" in optimizer.state[param]
-    decay_factor = 1 - lr * added_decay
-    after_decay = initial * decay_factor
-    assert torch.equal(router, after_decay)
-    assert "radius" not in optimizer.state[router]
-    reference_router.grad = router.grad.clone()
-    reference.step()
-    router.grad = torch.ones_like(router)
-    reference_router.grad = router.grad.clone()
-    optimizer.step()
-    reference.step()
-    assert not torch.equal(router, after_decay * decay_factor)
-    assert torch.equal(router, reference_router)
 
 
-@pytest.mark.parametrize("tie", [False, True])
-@pytest.mark.parametrize("weight_decay", [0.0, 0.3])
-def test_build_optimizer_adamh_groups(tie, weight_decay):
-    cfg = _make_moe_cfg(tie)
+@pytest.mark.parametrize("matrix_cls", ["muonw", "muonc", "muons", "muonh"])
+@pytest.mark.parametrize("fallback_cls", ["adamw", "adamc", "lion"])
+def test_compositeoptimizer_state_dict(matrix_cls, fallback_cls):
+    cfg = _make_cfg(tie=False)
+    fallback_kwargs = {} if fallback_cls == "lion" else {"fused": False}
     cfg.optimizer = OptimizerConfig(
-        "adamh",
-        lr=0.01,
-        optimizer_kwargs={"weight_decay": weight_decay},
-        lr_mult={"q_proj": 0, "router": 0.2},
-    )
-    model = build_model(cfg)
-    model.matrix_bias = torch.nn.Parameter(torch.ones(2, 3))
-    model.matrix_ln = torch.nn.Parameter(torch.ones(2, 3))
-    optimizer = build_optimizer(model, cfg)
-    assert type(optimizer) is AdamHOptimizer
-    scheduler = build_scheduler(optimizer, cfg)
-    groups = {
-        id(param): group
-        for group in optimizer.param_groups
-        for param in group["params"]
-    }
-    params = dict(model.named_parameters())
-    constrained = (
-        params["blocks.0.attn.q_proj.weight"],
-        params["blocks.0.mlp.shared_expert.gate_proj.weight"],
-    )
-    fallback = (
-        model.token_emb.weight,
-        model.pos_emb.embedding.weight,
-        model.lm_head.weight,
-        params["blocks.0.mlp.router.gate.weight"],
-    )
-    no_decay = (model.matrix_bias, model.matrix_ln, params["blocks.0.norm1.weight"])
-    for param in (constrained[0], *no_decay):
-        assert groups[id(param)]["weight_decay"] == 0.0
-    for param in fallback:
-        assert groups[id(param)]["weight_decay"] == weight_decay
-    assert groups[id(constrained[1])] is groups[id(model.token_emb.weight)]
-    for group in optimizer.param_groups:
-        assert "use_muon" not in group
-        assert group["lr"] == group["max_lr"]
-
-    before = {
-        param: param.detach().clone() for param in (*constrained, *fallback, *no_decay)
-    }
-    for param in before:
-        param.grad = torch.zeros_like(param)
-    optimizer.step()
-    for param in (*constrained, *no_decay):
-        assert torch.equal(param, before[param])
-    for param in fallback:
-        lr = groups[id(param)]["lr"]
-        assert torch.equal(param, before[param] * (1 - lr * weight_decay))
-
-    for param in params.values():
-        param.grad = torch.randn_like(param)
-    optimizer.step()
-    assert torch.equal(constrained[0], before[constrained[0]])
-    for param in constrained:
-        assert "radius" in optimizer.state[param]
-    for param in (*fallback, *no_decay):
-        assert "radius" not in optimizer.state[param]
-    scheduler.step()
-    assert groups[id(constrained[0])]["lr"] == 0.0
-    assert groups[id(params["blocks.0.mlp.router.gate.weight"])]["lr"] == pytest.approx(
-        0.2 * scheduler.get_lr()
-    )
-
-    checkpoint = copy.deepcopy(optimizer.state_dict())
-    for group in checkpoint["param_groups"]:
-        del group["param_names"]
-    restored_model = copy.deepcopy(model)
-    restored = build_optimizer(restored_model, cfg)
-    restored.load_state_dict(checkpoint)
-    for param, restored_param in zip(params.values(), restored_model.parameters()):
-        param.grad = torch.randn_like(param)
-        restored_param.grad = param.grad.clone()
-    optimizer.step()
-    restored.step()
-    for param, restored_param in zip(params.values(), restored_model.parameters()):
-        assert torch.equal(param, restored_param)
-
-
-@pytest.mark.parametrize("muon_cls", MUON_CLASSES)
-@pytest.mark.parametrize("adam_cls", ADAM_CLASSES)
-def test_muonadamoptimizer_state_dict(muon_cls, adam_cls, device):
-    cfg = _make_cfg(tie=False, optimizer_cls="muonadam")
-    cfg.optimizer = OptimizerConfig(
-        "muonadam",
+        "composite",
         lr=cfg.optimizer.lr,
         optimizer_kwargs={
-            "muon_cls": muon_cls,
-            "adam_cls": adam_cls,
-            "adam_kwargs": {} if adam_cls == "adamh" else {"fused": device == "cuda"},
+            "matrix": {"optimizer_cls": matrix_cls, "optimizer_kwargs": {}},
+            "fallback": {
+                "optimizer_cls": fallback_cls,
+                "optimizer_kwargs": fallback_kwargs,
+            },
         },
     )
     model = build_model(cfg)
@@ -1199,9 +1240,9 @@ def test_muonadamoptimizer_state_dict(muon_cls, adam_cls, device):
         assert not torch.equal(p, before[name]), f"{name} did not update"
 
     state = copy.deepcopy(opt.state_dict())
-    assert set(state) == {"muon", "muon_cls", "adam", "adam_cls"}
-    assert state["muon_cls"] == muon_cls
-    assert state["adam_cls"] == adam_cls
+    assert set(state) == {"matrix", "matrix_cls", "fallback", "fallback_cls"}
+    assert state["matrix_cls"] == matrix_cls
+    assert state["fallback_cls"] == fallback_cls
 
     restored_model = build_model(cfg)
     restored_model.load_state_dict(model.state_dict())
@@ -1229,23 +1270,27 @@ def test_muonadamoptimizer_state_dict(muon_cls, adam_cls, device):
         assert group.get("max_lr") == restored_group.get("max_lr")
 
 
-@pytest.mark.parametrize("empty_partition", ["muon", "adam"])
-def test_build_optimizer_muonadam_empty_partition(empty_partition):
+@pytest.mark.parametrize("empty_partition", ["matrix", "fallback"])
+def test_build_optimizer_empty_partition(empty_partition):
     model = torch.nn.Module()
     model.proj = torch.nn.Parameter(
-        torch.arange(1.0, 7.0).reshape(2, 3), requires_grad=empty_partition == "adam"
+        torch.arange(1.0, 7.0).reshape(2, 3),
+        requires_grad=empty_partition == "fallback",
     )
     model.lm_head = torch.nn.Parameter(
-        torch.ones(2, 3), requires_grad=empty_partition == "muon"
+        torch.ones(2, 3), requires_grad=empty_partition == "matrix"
     )
     model.matrix_bias = torch.nn.Parameter(
-        torch.ones(2, 3), requires_grad=empty_partition == "muon"
+        torch.ones(2, 3), requires_grad=empty_partition == "matrix"
     )
     cfg = TrainConfig(
         optimizer=OptimizerConfig(
-            "muonadam",
+            "composite",
             lr=0.1,
-            optimizer_kwargs={"muon_cls": "muonh", "adam_kwargs": {"fused": False}},
+            optimizer_kwargs={
+                "matrix": {"optimizer_cls": "muonh"},
+                "fallback": {"optimizer_kwargs": {"fused": False}},
+            },
         )
     )
     optimizer = build_optimizer(model, cfg)
@@ -1271,47 +1316,6 @@ def test_build_optimizer_muonadam_empty_partition(empty_partition):
     restored.step()
     for param, restored_param in zip(model.parameters(), restored_model.parameters()):
         assert torch.equal(param, restored_param)
-
-
-CHECKPOINT_MISMATCH_CASES = [
-    ("muon_cls", "muon", "muons"),
-    ("muon_cls", "muon", "muonc"),
-    ("muon_cls", "muons", "muon"),
-    ("adam_cls", "adamw", "adamc"),
-    ("adam_cls", "adamh", "adamw"),
-]
-
-
-@pytest.mark.parametrize("case", CHECKPOINT_MISMATCH_CASES)
-def test_muonadamoptimizer_load_state_dict_raise_error(case):
-    selector, saved_value, configured_value = case
-    base_cfg = _make_cfg(tie=False, optimizer_cls="muonadam")
-    base_cfg.optimizer = OptimizerConfig(
-        "muonadam", lr=base_cfg.optimizer.lr, optimizer_kwargs={selector: saved_value}
-    )
-    state = build_optimizer(build_model(base_cfg), base_cfg).state_dict()
-    mismatched_cfg = _make_cfg(tie=False, optimizer_cls="muonadam")
-    mismatched_cfg.optimizer = OptimizerConfig(
-        "muonadam",
-        lr=mismatched_cfg.optimizer.lr,
-        optimizer_kwargs={selector: configured_value},
-    )
-
-    with pytest.raises(ValueError):
-        build_optimizer(build_model(mismatched_cfg), mismatched_cfg).load_state_dict(
-            state
-        )
-
-
-@pytest.mark.parametrize("selector", ["muon_cls", "adam_cls"])
-def test_muonadamoptimizer_raise_error(selector):
-    with pytest.raises(ValueError):
-        MuonAdamOptimizer(
-            [torch.nn.Parameter(torch.ones(2, 3))],
-            [torch.nn.Parameter(torch.ones(3))],
-            lr=1e-3,
-            **{selector: "invalid"},
-        )
 
 
 # --------------------------------------------------------------------------- #
