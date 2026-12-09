@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run the Muon weight-decay sweep.
-# Usage: nohup bash experiments/muon_weight_decay/run.sh > logs/muon_weight_decay.log 2>&1 &
+# Usage: nohup bash experiments/muon_weight_decay/run_muon_wd.sh > logs/muon_weight_decay_muon.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
