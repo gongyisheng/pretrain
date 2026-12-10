@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run the coarse AdamW weight-decay sweep.
-# Usage: nohup bash experiments/adamw_weight_decay/run_coarse.sh > logs/adamw_weight_decay.log 2>&1 &
+# Usage: nohup bash experiments/adamw_weight_decay/run_coarse.sh > logs/adamw_weight_decay_coarse.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."

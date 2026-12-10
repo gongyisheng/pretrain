@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run the fine AdamW matrix and fallback weight-decay sweep.
-# Usage: nohup bash experiments/adamw_weight_decay/run_fine.sh > logs/adamw_weight_decay_fallback.log 2>&1 &
+# Usage: nohup bash experiments/adamw_weight_decay/run_fine.sh > logs/adamw_weight_decay_fine.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
