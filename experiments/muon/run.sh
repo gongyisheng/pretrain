@@ -1,14 +1,13 @@
 #!/bin/bash
-# Run the qwen3 57M Muon experiment: AdamW baseline then Muon.
+# Run the qwen3 51M Muon experiment: AdamW baseline then Muon LR sweep.
 # Usage: nohup bash experiments/muon/run.sh > logs/muon.log 2>&1 &
 
 set -e
 cd "$(dirname "$0")/../.."
 
-optimizers=("adamw" "muon")
-configs=()
-for opt in "${optimizers[@]}"; do
-    configs+=("qwen3_57m_${opt}")
+configs=(qwen3_51m_adamw)
+for peak_lr in 2e-3 5e-3 1e-2 2e-2; do
+    configs+=("qwen3_51m_muon_lr${peak_lr}")
 done
 
 for config in "${configs[@]}"; do
@@ -19,4 +18,4 @@ for config in "${configs[@]}"; do
     echo ""
 done
 
-echo "=== All muon qwen3 57m runs complete ==="
+echo "=== All muon qwen3 51m sweep runs complete ==="
