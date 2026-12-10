@@ -1,6 +1,6 @@
 #!/bin/bash
-# Run the AdamW weight-decay sweep.
-# Usage: nohup bash experiments/adamw_weight_decay/run.sh > logs/adamw_weight_decay.log 2>&1 &
+# Run the coarse AdamW weight-decay sweep.
+# Usage: nohup bash experiments/adamw_weight_decay/run_coarse.sh > logs/adamw_weight_decay.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -16,4 +16,4 @@ for weight_decay in "${weight_decays[@]}"; do
     echo ""
 done
 
-echo "=== AdamW weight-decay sweep complete ==="
+echo "=== Coarse AdamW weight-decay sweep complete ==="
