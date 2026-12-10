@@ -61,7 +61,7 @@ optimizer:
         - 0.99
         eps: 1e-8
     fallback:
-      optimizer_cls: adamc
+      optimizer_cls: adamw
       optimizer_kwargs:
         weight_decay: 0
         betas:

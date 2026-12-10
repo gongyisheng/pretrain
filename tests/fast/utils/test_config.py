@@ -1221,7 +1221,6 @@ def test_load_config_optimizer_scheduler_bounds(tmp_path):
 
 OPTIMIZER_DEFAULT_CASES = [
     ("adamw", {"betas": (0.9, 0.99), "eps": 1e-8, "fused": True, "weight_decay": 0.1}),
-    ("adamc", {"betas": (0.9, 0.99), "eps": 1e-8, "fused": True, "weight_decay": 0.1}),
     ("lion", {"betas": (0.9, 0.99), "foreach": True, "weight_decay": 0.1}),
 ]
 
@@ -1312,19 +1311,20 @@ def test_load_config_composite(tmp_path):
             "eps": 1e-8,
             "fused": True,
         }
-    override = "optimizer.optimizer_kwargs.fallback.optimizer_cls=adamc"
-    assert (
-        load_config(path, [override]).optimizer.optimizer_kwargs["fallback"][
-            "optimizer_cls"
-        ]
-        == "adamc"
+    with pytest.raises(ValueError):
+        load_config(path, ["optimizer.optimizer_kwargs.fallback.optimizer_cls=adamc"])
+
+    config = load_config(
+        path, ["optimizer.optimizer_kwargs.fallback.optimizer_cls=lion"]
     )
+    assert config.optimizer.optimizer_kwargs["fallback"]["optimizer_cls"] == "lion"
 
 
 INVALID_COMPOSITE_KWARGS = [
     {"matrix": {"optimizer_cls": "muon"}},
     {"matrix": {"optimizer_cls": "composite"}},
     {"matrix": {"optimizer_kwargs": []}},
+    {"fallback": {"optimizer_cls": "adamc"}},
     {"fallback": {"optimizer_cls": "muonw"}},
     {"fallback": {"optimizer_cls": "adamh"}},
 ]

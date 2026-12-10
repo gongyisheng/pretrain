@@ -481,7 +481,6 @@ class MuonHOptimizer(MuonOptimizer):
 
 FALLBACK_OPTIMIZER_REGISTRY = {
     "adamw": AdamWOptimizer,
-    "adamc": AdamCOptimizer,
     "lion": LionOptimizer,
 }
 
@@ -625,6 +624,7 @@ def build_optimizer(
     fallback = kwargs["fallback"]
     matrix_name = matrix["optimizer_cls"]
     fallback_name = fallback["optimizer_cls"]
+    correct_matrix_decay = matrix_name in ("adamc", "muonc")
     selects_matrix = getattr(
         MATRIX_OPTIMIZER_REGISTRY[matrix_name], "selects_matrix", is_hidden_matrix
     )
@@ -641,12 +641,7 @@ def build_optimizer(
                 break
         is_no_decay = not _is_matrix(param_name, param)
         use_matrix_optimizer = selects_matrix(param_name, param)
-        param_optimizer = matrix_name if use_matrix_optimizer else fallback_name
-        use_corrected_weight_decay = (
-            param_optimizer in ("adamc", "muonc")
-            and not is_no_decay
-            and is_hidden_matrix(param_name, param)
-        )
+        use_corrected_weight_decay = use_matrix_optimizer and correct_matrix_decay
         group_params = groups.setdefault(
             (
                 matched,

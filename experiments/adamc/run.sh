@@ -1,15 +1,16 @@
 #!/bin/bash
-# Run Qwen3-51M AdamW and AdamC experiment variants.
+# Run the Qwen3-51M AdamW and AdamC learning-rate sweep.
 # Usage: nohup bash experiments/adamc/run.sh > logs/adamc_51m.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-optimizers=(adamw adamc)
-variants=(50k 200k 800k 200k_bs_256)
-for variant in "${variants[@]}"; do
-    for optimizer in "${optimizers[@]}"; do
-        config="qwen3_51m_${optimizer}_steps_${variant}"
+variants=(adamw adamc)
+peak_lrs=(2e-3 5e-3 1e-2 2e-2)
+
+for peak_lr in "${peak_lrs[@]}"; do
+    for variant in "${variants[@]}"; do
+        config="qwen3_51m_${variant}_lr${peak_lr}"
         echo "=== ${config} ==="
         echo "Started at: $(date)"
         uv run python scripts/train.py --config "experiments/adamc/${config}.yaml" "$@"
@@ -18,4 +19,4 @@ for variant in "${variants[@]}"; do
     done
 done
 
-echo "=== AdamW/AdamC comparison complete ==="
+echo "=== AdamW and AdamC learning-rate sweep complete ==="

@@ -39,7 +39,8 @@ HYPERBALL_NOOP_CASES = ["zero_lr", "missing_gradient"]
 def _make_cfg(
     tie: bool = False,
     lr_mult: dict | None = None,
-    role_optimizer_cls: str = "adamw",
+    matrix_optimizer_cls: str = "adamw",
+    fallback_optimizer_cls: str = "adamw",
 ) -> TrainConfig:
     cfg = TrainConfig()
     cfg.max_seq_len = 128
@@ -62,9 +63,12 @@ def _make_cfg(
         lr_scheduler_cls="cosine_decay",
         lr_scheduler_kwargs={"warmup_steps": 10, "min_lr": 1e-4},
         optimizer_kwargs={
-            "matrix": {"optimizer_cls": role_optimizer_cls, "optimizer_kwargs": {}},
+            "matrix": {
+                "optimizer_cls": matrix_optimizer_cls,
+                "optimizer_kwargs": {},
+            },
             "fallback": {
-                "optimizer_cls": role_optimizer_cls,
+                "optimizer_cls": fallback_optimizer_cls,
                 "optimizer_kwargs": {},
             },
         },
@@ -308,7 +312,7 @@ def test_adamc_step_zero_lr_group():
 
 
 def test_build_optimizer_dispatches_to_adamc():
-    cfg = _make_cfg(tie=False, role_optimizer_cls="adamc")
+    cfg = _make_cfg(tie=False, matrix_optimizer_cls="adamc")
     cfg.optimizer.lr = 2e-3
     cfg.optimizer.lr_mult = {"q_proj": 0.5, "lm_head": 1.0}
     cfg.model.residual_cls = "attn_res"
@@ -317,7 +321,7 @@ def test_build_optimizer_dispatches_to_adamc():
 
     assert isinstance(optimizer, CompositeOptimizer)
     assert isinstance(optimizer.matrix, AdamCOptimizer)
-    assert isinstance(optimizer.fallback, AdamCOptimizer)
+    assert type(optimizer.fallback) is torch.optim.AdamW
     groups_by_param = {
         id(param): group
         for group in optimizer.param_groups
@@ -343,14 +347,14 @@ def test_build_optimizer_dispatches_to_adamc():
 def test_build_optimizer_adamc_corrects_matrix_outside_blocks():
     model = torch.nn.Module()
     model.register_parameter("matrix", torch.nn.Parameter(torch.empty(4, 4)))
-    cfg = _make_cfg(role_optimizer_cls="adamc")
+    cfg = _make_cfg(matrix_optimizer_cls="adamc")
     optimizer = build_optimizer(model, cfg)
 
     assert optimizer.matrix.param_groups[0]["use_corrected_weight_decay"]
 
 
 def test_build_optimizer_adamc_raise_error():
-    cfg = _make_cfg(tie=False, role_optimizer_cls="adamc")
+    cfg = _make_cfg(tie=False, matrix_optimizer_cls="adamc")
     cfg.optimizer.optimizer_kwargs["matrix"]["optimizer_kwargs"]["max_lr"] = (
         cfg.optimizer.lr * 2
     )
@@ -366,7 +370,7 @@ def test_build_optimizer_adamc_corrects_moe_weights():
         lr=1e-3,
         optimizer_kwargs={
             "matrix": {"optimizer_cls": "adamc", "optimizer_kwargs": {}},
-            "fallback": {"optimizer_cls": "adamc", "optimizer_kwargs": {}},
+            "fallback": {"optimizer_cls": "adamw", "optimizer_kwargs": {}},
         },
     )
     model = build_model(cfg)
@@ -511,7 +515,7 @@ def test_all_params_covered_exactly_once():
 
 
 def test_build_optimizer():
-    cfg = _make_cfg(role_optimizer_cls="lion")
+    cfg = _make_cfg(matrix_optimizer_cls="lion", fallback_optimizer_cls="lion")
     for role in ("matrix", "fallback"):
         cfg.optimizer.optimizer_kwargs[role]["optimizer_kwargs"]["weight_decay"] = 0.3
     model = build_model(cfg)
@@ -651,7 +655,7 @@ def test_compositeoptimizer_load_state_dict_raise_error(change):
         optimizer_kwargs={
             "matrix": {"optimizer_cls": "muons" if change == "matrix_cls" else "muonw"},
             "fallback": {
-                "optimizer_cls": "adamc" if change == "fallback_cls" else "adamw"
+                "optimizer_cls": "lion" if change == "fallback_cls" else "adamw"
             },
         },
     )
@@ -662,18 +666,22 @@ def test_compositeoptimizer_load_state_dict_raise_error(change):
 
 
 @pytest.mark.parametrize(
-    "case", ["overlap", "invalid_matrix", "adamh_fallback", "vector"]
+    "case",
+    ["overlap", "invalid_matrix", "adamh_fallback", "adamc_fallback", "vector"],
 )
 def test_compositeoptimizer_raise_error(case):
     matrix = torch.nn.Parameter(torch.ones(3) if case == "vector" else torch.ones(2, 3))
     fallback = matrix if case == "overlap" else torch.nn.Parameter(torch.ones(3))
+    fallback_cls = (
+        case.removesuffix("_fallback") if case.endswith("_fallback") else "adamw"
+    )
     with pytest.raises(ValueError):
         CompositeOptimizer(
             [matrix],
             [fallback],
             lr=1e-3,
             matrix_cls="invalid" if case == "invalid_matrix" else "adamh",
-            fallback_cls="adamh" if case == "adamh_fallback" else "adamw",
+            fallback_cls=fallback_cls,
         )
 
 
@@ -704,7 +712,7 @@ def test_compositeoptimizer_step_closure():
     assert not torch.equal(bias, torch.ones_like(bias))
 
 
-@pytest.mark.parametrize("fallback_cls", ["adamw", "adamc"])
+@pytest.mark.parametrize("fallback_cls", ["adamw", "lion"])
 def test_build_optimizer_composite_fallback(fallback_cls):
     model = torch.nn.Module()
     model.attn = torch.nn.Linear(2, 2)
@@ -712,6 +720,9 @@ def test_build_optimizer_composite_fallback(fallback_cls):
     model.router = torch.nn.Linear(2, 2, bias=False)
     model.token_emb = torch.nn.Embedding(3, 2)
     model.lm_head = torch.nn.Linear(2, 3, bias=False)
+    fallback_kwargs = {"weight_decay": 0.4}
+    if fallback_cls == "adamw":
+        fallback_kwargs["fused"] = False
     cfg = TrainConfig(
         optimizer=OptimizerConfig(
             "composite",
@@ -721,7 +732,7 @@ def test_build_optimizer_composite_fallback(fallback_cls):
                 "matrix": {"optimizer_cls": "adamh"},
                 "fallback": {
                     "optimizer_cls": fallback_cls,
-                    "optimizer_kwargs": {"weight_decay": 0.4, "fused": False},
+                    "optimizer_kwargs": fallback_kwargs,
                 },
             },
         )
@@ -781,7 +792,7 @@ def _make_moe_cfg(tie: bool) -> TrainConfig:
 
 
 @pytest.mark.parametrize("matrix_cls", ["muonw", "muonc", "muons", "muonh", "adamh"])
-@pytest.mark.parametrize("fallback_cls", ["adamw", "adamc", "lion"])
+@pytest.mark.parametrize("fallback_cls", ["adamw", "lion"])
 @pytest.mark.parametrize("lr_mult", [0.0, 0.5])
 @pytest.mark.parametrize("tie", [False, True])
 def test_build_optimizer_composite_groups(matrix_cls, fallback_cls, lr_mult, tie):
@@ -1213,7 +1224,7 @@ def test_adamhoptimizer_add_param_group():
 
 
 @pytest.mark.parametrize("matrix_cls", ["muonw", "muonc", "muons", "muonh"])
-@pytest.mark.parametrize("fallback_cls", ["adamw", "adamc", "lion"])
+@pytest.mark.parametrize("fallback_cls", ["adamw", "lion"])
 def test_compositeoptimizer_state_dict(matrix_cls, fallback_cls):
     cfg = _make_cfg(tie=False)
     fallback_kwargs = {} if fallback_cls == "lion" else {"fused": False}
