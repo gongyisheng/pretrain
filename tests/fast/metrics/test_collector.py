@@ -330,6 +330,7 @@ def test_metrics_collector_log_train_angular_lr(step_norms, angular_lr):
     expected = {
         "lr/angular_lr/matrix": math.sqrt(0.4),
         "lr/angular_lr/grad_free": 0.0,
+        "lr/angular_lr/router": 0.0,
         "lr/angular_lr/ln_matrix": 0.0,
     }
     angular_metrics = {
