@@ -19,7 +19,7 @@ def _is_matrix(name: str, param: torch.nn.Parameter) -> bool:
 def is_hidden_matrix(name: str, param: torch.nn.Parameter) -> bool:
     """Select hidden weight matrices, including stacked expert weights."""
     return _is_matrix(name, param) and not any(
-        part in name for part in ("emb", "lm_head", "router")
+        part in name for part in ("emb", "lm_head")
     )
 
 

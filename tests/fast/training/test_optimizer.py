@@ -385,7 +385,7 @@ def test_build_optimizer_adamc_corrects_moe_weights():
     for name, param in model.named_parameters():
         if "expert_" in name and param.ndim == 3:
             assert groups_by_param[id(param)]["use_corrected_weight_decay"]
-    assert not groups_by_param[id(params["blocks.0.mlp.router.gate.weight"])][
+    assert groups_by_param[id(params["blocks.0.mlp.router.gate.weight"])][
         "use_corrected_weight_decay"
     ]
 
@@ -585,13 +585,13 @@ COMPOSITE_MATRIX_CASES = [
             "router.weight",
         },
     ),
-    ("muonw", {"block.proj.weight", "block.experts"}),
-    ("muonc", {"block.proj.weight", "block.experts"}),
-    ("muonh", {"block.proj.weight", "block.experts"}),
-    ("adamh", {"block.proj.weight", "block.experts"}),
-    ("lion", {"block.proj.weight", "block.experts"}),
-    ("adamw", {"block.proj.weight", "block.experts"}),
-    ("adamc", {"block.proj.weight", "block.experts"}),
+    ("muonw", {"block.proj.weight", "block.experts", "router.weight"}),
+    ("muonc", {"block.proj.weight", "block.experts", "router.weight"}),
+    ("muonh", {"block.proj.weight", "block.experts", "router.weight"}),
+    ("adamh", {"block.proj.weight", "block.experts", "router.weight"}),
+    ("lion", {"block.proj.weight", "block.experts", "router.weight"}),
+    ("adamw", {"block.proj.weight", "block.experts", "router.weight"}),
+    ("adamc", {"block.proj.weight", "block.experts", "router.weight"}),
 ]
 
 
@@ -748,14 +748,15 @@ def test_build_optimizer_composite_fallback(fallback_cls):
         (model.mlp.bias, 1.0),
         (model.token_emb.weight, 0.96),
         (model.lm_head.weight, 0.96),
-        (model.router.weight, 0.96),
+        (model.router.weight, 1.0),
     ):
         assert torch.equal(param, torch.full_like(param, expected))
     assert "radius" in optimizer.matrix.state[model.attn.weight]
     assert "radius" in optimizer.matrix.state[model.mlp.weight]
-    for param in (model.token_emb.weight, model.lm_head.weight, model.router.weight):
+    for param in (model.token_emb.weight, model.lm_head.weight):
         assert param in optimizer.fallback.state
         assert "radius" not in optimizer.fallback.state[param]
+    assert "radius" in optimizer.matrix.state[model.router.weight]
 
 
 def _make_moe_cfg(tie: bool) -> TrainConfig:
@@ -863,7 +864,6 @@ def test_build_optimizer_composite_groups(matrix_cls, fallback_cls, lr_mult, tie
         if param.requires_grad and param.ndim >= 2 and "bias" not in name
     }
     special = (
-        router,
         model.token_emb.weight,
         model.lm_head.weight,
         model.pos_emb.embedding.weight,
@@ -873,6 +873,7 @@ def test_build_optimizer_composite_groups(matrix_cls, fallback_cls, lr_mult, tie
         assert all(id(param) in matrix_ids for param in special)
     else:
         assert all(id(param) in fallback_ids for param in special)
+        assert id(router) in matrix_ids
     assert all(id(param) in fallback_ids for param in expert_biases)
     assert id(model.matrix_bias) in fallback_ids
     assert id(model.matrix_ln) in matrix_ids
@@ -884,10 +885,13 @@ def test_build_optimizer_composite_groups(matrix_cls, fallback_cls, lr_mult, tie
     for param in special:
         expected_decay = matrix_decay if matrix_cls == "muons" else 0.3
         assert groups_by_param[id(param)]["weight_decay"] == expected_decay
+    assert groups_by_param[id(router)]["weight_decay"] == matrix_decay
     assert groups_by_param[id(q_proj)]["use_corrected_weight_decay"] == (
         matrix_cls == "muonc"
     )
-    assert not groups_by_param[id(router)]["use_corrected_weight_decay"]
+    assert groups_by_param[id(router)]["use_corrected_weight_decay"] == (
+        matrix_cls == "muonc"
+    )
 
     build_scheduler(optimizer, cfg).step()
     expected = {}
@@ -1092,13 +1096,13 @@ def test_muonhoptimizer_add_param_group():
     initial = torch.arange(1.0, 7.0).reshape(2, 3)
     projection = torch.nn.Parameter(initial.clone())
     added = torch.nn.Parameter(initial.clone())
-    router = torch.nn.Parameter(initial.clone())
+    lm_head = torch.nn.Parameter(initial.clone())
     optimizer = MuonHOptimizer(
         [("proj.weight", projection)], lr=0.1, weight_decay=0.7, adjust_lr_fn="original"
     )
     optimizer.add_param_group(
         {
-            "params": [("added.weight", added), ("router.weight", router)],
+            "params": [("added.weight", added), ("lm_head.weight", lm_head)],
             "weight_decay": 0.2,
             "adjust_lr_fn": "match_rms_adamw",
         }
@@ -1112,14 +1116,14 @@ def test_muonhoptimizer_add_param_group():
     assert added_group["weight_decay"] == 0.2
     assert added_group["adjust_lr_fn"] == "match_rms_adamw"
 
-    for param in (projection, added, router):
+    for param in (projection, added, lm_head):
         param.grad = torch.ones_like(param)
     optimizer.step()
     assert not torch.equal(projection, initial)
     assert torch.equal(added, projection)
-    assert torch.equal(router, projection)
+    assert torch.equal(lm_head, projection)
     radius = initial.norm(dim=(-2, -1), keepdim=True)
-    for param in (projection, added, router):
+    for param in (projection, added, lm_head):
         assert torch.equal(optimizer.state[param]["radius"], radius)
 
 
@@ -1200,14 +1204,14 @@ def test_adamhoptimizer_add_param_group():
     initial = torch.ones(2, 2)
     original = torch.nn.Parameter(initial.clone())
     added = torch.nn.Parameter(initial.clone())
-    router = torch.nn.Parameter(initial.clone())
+    lm_head = torch.nn.Parameter(initial.clone())
     lr, weight_decay, added_decay = 0.1, 0.4, 0.2
     optimizer = AdamHOptimizer(
         [("original.weight", original)], lr=lr, weight_decay=weight_decay
     )
     optimizer.add_param_group(
         {
-            "params": [("added.weight", added), ("router.weight", router)],
+            "params": [("added.weight", added), ("lm_head.weight", lm_head)],
             "weight_decay": added_decay,
         }
     )
@@ -1215,10 +1219,10 @@ def test_adamhoptimizer_add_param_group():
     assert optimizer.defaults["weight_decay"] == weight_decay
     assert optimizer.param_groups[0]["weight_decay"] == 0.0
     assert optimizer.param_groups[1]["weight_decay"] == added_decay
-    for param in (original, added, router):
+    for param in (original, added, lm_head):
         param.grad = torch.zeros_like(param)
     optimizer.step()
-    for param in (original, added, router):
+    for param in (original, added, lm_head):
         assert torch.equal(param, initial)
         assert "radius" in optimizer.state[param]
 
