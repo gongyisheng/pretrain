@@ -43,18 +43,29 @@ training:
   eval_steps: 100
 
 optimizer:
-  optimizer_cls: adamw
+  optimizer_cls: composite
   lr: 1e-2
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
     warmup_steps: 1500
     min_lr: 1e-5
   optimizer_kwargs:
-    weight_decay: 0.02
-    betas:
-    - 0.9
-    - 0.99
-    eps: 1e-8
+    matrix:
+      optimizer_cls: adamw
+      optimizer_kwargs:
+        weight_decay: 0.02
+        betas:
+        - 0.9
+        - 0.99
+        eps: 1e-8
+    fallback:
+      optimizer_cls: adamw
+      optimizer_kwargs:
+        weight_decay: 0.02
+        betas:
+        - 0.9
+        - 0.99
+        eps: 1e-8
 
 logging:
   wandb_project: pretrain-adamw-weight-decay

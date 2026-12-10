@@ -42,17 +42,28 @@ training:
   intra_doc_masking: false
 
 optimizer:
-  optimizer_cls: adamw
+  optimizer_cls: composite
   lr: 1e-3
   lr_scheduler_cls: constant
   lr_scheduler_kwargs:
     warmup_steps: 0
   optimizer_kwargs:
-    weight_decay: 0.1
-    betas:
-    - 0.9
-    - 0.98
-    eps: 1e-7
+    matrix:
+      optimizer_cls: adamw
+      optimizer_kwargs:
+        weight_decay: 0.1
+        betas:
+        - 0.9
+        - 0.98
+        eps: 1e-7
+    fallback:
+      optimizer_cls: adamw
+      optimizer_kwargs:
+        weight_decay: 0.1
+        betas:
+        - 0.9
+        - 0.98
+        eps: 1e-7
 
 logging:
   wandb_project: pretrain-grokking

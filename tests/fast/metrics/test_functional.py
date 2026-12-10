@@ -12,14 +12,9 @@ import torch
 
 from src.model import build_model
 from src.model.transformer import TransformerLM
-from src.training.optimizer import (
-    AdamWOptimizer,
-    LionOptimizer,
-    MuonAdamOptimizer,
-    MuonOptimizer,
-)
+from src.training.optimizer import CompositeOptimizer, build_optimizer
 from src.metrics import functional as metric_utils
-from src.utils.config import ModelConfig, TrainConfig
+from src.utils.config import ModelConfig, OptimizerConfig, TrainConfig
 from tests.fast.layers.helper import (
     ATTN_IMPLEMENTATION,
     make_attn_mask,
@@ -254,7 +249,7 @@ def test_compute_effective_lr_precision():
     first = torch.nn.Parameter(torch.zeros(2, 1, 2))
     second = torch.nn.Parameter(torch.zeros(3))
     inactive = torch.nn.Parameter(torch.zeros(4))
-    adam = AdamWOptimizer(
+    adam = CompositeOptimizer(
         [
             {
                 "params": [("_orig_mod.first", first)],
@@ -263,6 +258,8 @@ def test_compute_effective_lr_precision():
                 "eps": 0.1,
                 "amsgrad": True,
             },
+        ],
+        [
             {
                 "params": [
                     ("_orig_mod.second", second),
@@ -272,7 +269,10 @@ def test_compute_effective_lr_precision():
                 "betas": (0.9, 0.75),
                 "eps": 0.2,
             },
-        ]
+        ],
+        lr=0.2,
+        matrix_cls="adamw",
+        fallback_cls="adamw",
     )
     first.grad = torch.tensor([[[3.0, 1.0]], [[2.0, 4.0]]])
     inactive.grad = torch.ones_like(inactive)
@@ -303,14 +303,18 @@ def test_compute_effective_lr_precision():
             "eff_lr_adam": total_rms,
         }
     )
-    active = torch.nn.Parameter(torch.zeros(1))
-    skipped = torch.nn.Parameter(torch.zeros(1))
-    later = torch.nn.Parameter(torch.zeros(1))
-    anonymous = AdamWOptimizer(
-        [{"params": [active, skipped, later], "lr": 0.4, "eps": 0.0}]
+    active = torch.nn.Parameter(torch.zeros(1, 1))
+    skipped = torch.nn.Parameter(torch.zeros(1, 1))
+    later = torch.nn.Parameter(torch.zeros(1, 1))
+    anonymous = CompositeOptimizer(
+        [{"params": [active, skipped, later], "lr": 0.4, "eps": 0.0}],
+        [],
+        lr=0.4,
+        matrix_cls="adamw",
+        fallback_cls="adamw",
     )
-    active.grad = torch.tensor([2.0])
-    later.grad = torch.tensor([4.0])
+    active.grad = torch.tensor([[2.0]])
+    later.grad = torch.tensor([[4.0]])
     anonymous.step()
     assert metric_utils.compute_effective_lr(anonymous) == pytest.approx(
         {
@@ -322,14 +326,18 @@ def test_compute_effective_lr_precision():
 
 
 def test_compute_effective_lr_lion():
-    first = torch.nn.Parameter(torch.zeros(2))
+    first = torch.nn.Parameter(torch.zeros(2, 1))
     second = torch.nn.Parameter(torch.zeros(3))
-    optimizer = LionOptimizer(
+    optimizer = CompositeOptimizer(
         [
             {"params": [("first", first)]},
+        ],
+        [
             {"params": [("second", second)], "lr": 0.3},
         ],
         lr=0.1,
+        matrix_cls="lion",
+        fallback_cls="lion",
     )
     first.grad = torch.zeros_like(first)
     second.grad = torch.zeros_like(second)
@@ -354,7 +362,7 @@ def test_compute_effective_lr_lion():
 def test_compute_effective_lr_muon(momentum, tall_rate, wide_rate, total):
     tall = torch.nn.Parameter(torch.ones(3, 2))
     wide = torch.nn.Parameter(torch.ones(2, 8))
-    optimizer = MuonOptimizer(
+    optimizer = CompositeOptimizer(
         [
             {
                 "params": [("tall", tall)],
@@ -367,8 +375,11 @@ def test_compute_effective_lr_muon(momentum, tall_rate, wide_rate, total):
                 "adjust_lr_fn": "match_rms_adamw",
             },
         ],
+        [],
         lr=0.2,
-        momentum=momentum,
+        matrix_cls="muonw",
+        matrix_kwargs={"momentum": momentum},
+        fallback_cls="adamw",
     )
     tall.grad = torch.zeros_like(tall)
     wide.grad = torch.zeros_like(wide)
@@ -386,14 +397,14 @@ def test_compute_effective_lr_hybrid():
     experts = torch.nn.Parameter(experts)
     matrix = torch.nn.Parameter(torch.full((2, 2), 0.5))
     bias = torch.nn.Parameter(torch.ones(3))
-    optimizer = MuonAdamOptimizer(
+    optimizer = CompositeOptimizer(
         [{"params": [("experts", experts), ("matrix", matrix)]}],
         [{"params": [("bias", bias)], "lr": 0.3}],
         lr=0.1,
-        muon_cls="muonh",
-        muon_kwargs={"momentum": 0.5},
-        adam_cls="adamh",
-        adam_kwargs={"eps": 0.0},
+        matrix_cls="muonh",
+        matrix_kwargs={"momentum": 0.5},
+        fallback_cls="adamw",
+        fallback_kwargs={"eps": 0.25},
     )
     for group in optimizer.param_groups:
         for param in group["params"]:
@@ -404,9 +415,45 @@ def test_compute_effective_lr_hybrid():
             "eff_lr/experts": 0.1069044968,
             "eff_lr/matrix": 0.0654653671,
             "eff_lr_muon": 0.15,
-            "eff_lr/bias": math.inf,
-            "eff_lr_adam": math.inf,
+            "eff_lr/bias": 1.2,
+            "eff_lr_adam": 1.2,
         }
+    )
+
+
+def test_compute_effective_lr_composite():
+    model = torch.nn.Linear(3, 2)
+    config = TrainConfig(
+        optimizer=OptimizerConfig(
+            "composite",
+            lr=0.1,
+            lr_mult={"bias": 3.0},
+            optimizer_kwargs={
+                "matrix": {"optimizer_cls": "lion"},
+                "fallback": {"optimizer_cls": "lion"},
+            },
+        )
+    )
+    optimizer = build_optimizer(model, config)
+    for param in model.parameters():
+        param.grad = torch.ones_like(param)
+    optimizer.step()
+    assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(
+        {
+            "eff_lr/weight": 0.1,
+            "eff_lr/bias": 0.3,
+            "eff_lr_lion": math.sqrt((6 * 0.1**2 + 2 * 0.3**2) / 8),
+        }
+    )
+
+
+def _linear_composite_optimizer(model, optimizer_cls: str) -> CompositeOptimizer:
+    return CompositeOptimizer(
+        [model.weight],
+        [model.bias],
+        lr=1e-3,
+        matrix_cls=optimizer_cls,
+        fallback_cls=optimizer_cls,
     )
 
 
@@ -414,7 +461,7 @@ def test_momentum_norm_reads_exp_avg_buffers():
     """compute_momentum_norm = sqrt(sum_p ||state[p]['exp_avg']||^2)."""
     torch.manual_seed(0)
     model = torch.nn.Linear(4, 3, bias=True)
-    opt = LionOptimizer(model.parameters(), lr=1e-3)
+    opt = _linear_composite_optimizer(model, "lion")
     # Lion populates state on first step; one no-op step seeds exp_avg=0 buffers.
     for p in model.parameters():
         p.grad = torch.zeros_like(p)
@@ -431,7 +478,7 @@ def test_momentum_norm_reads_exp_avg_buffers():
 def test_momentum_norm_none_when_no_state():
     """Before any optimizer.step(), no state buffers exist → None."""
     model = torch.nn.Linear(4, 2)
-    opt = LionOptimizer(model.parameters(), lr=1e-3)
+    opt = _linear_composite_optimizer(model, "lion")
     assert metric_utils.compute_momentum_norm(opt) is None
 
 
@@ -439,7 +486,7 @@ def test_variance_norm_reads_exp_avg_sq_buffers():
     """compute_variance_norm = sqrt(sum_p ||state[p]['exp_avg_sq']||^2)."""
     torch.manual_seed(0)
     model = torch.nn.Linear(4, 3, bias=True)
-    opt = AdamWOptimizer(model.parameters(), lr=1e-3)
+    opt = _linear_composite_optimizer(model, "adamw")
     for p in model.parameters():
         p.grad = torch.zeros_like(p)
     opt.step()
@@ -456,7 +503,7 @@ def test_variance_norm_none_for_lion():
     """Lion stores only exp_avg (no second moment) → None."""
     torch.manual_seed(0)
     model = torch.nn.Linear(4, 3)
-    opt = LionOptimizer(model.parameters(), lr=1e-3)
+    opt = _linear_composite_optimizer(model, "lion")
     for p in model.parameters():
         p.grad = torch.zeros_like(p)
     opt.step()
@@ -467,7 +514,7 @@ def test_variance_norm_none_for_lion():
 def test_variance_norm_none_before_first_step():
     """No optimizer state yet → None."""
     model = torch.nn.Linear(4, 2)
-    opt = AdamWOptimizer(model.parameters(), lr=1e-3)
+    opt = _linear_composite_optimizer(model, "adamw")
     assert metric_utils.compute_variance_norm(opt) is None
 
 

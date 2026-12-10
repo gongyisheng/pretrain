@@ -20,10 +20,11 @@ from src.quant.constants import (
 from src.quant.rotation import ROTATION_REGISTRY
 from src.training.loss import LOSS_REGISTRY
 from src.training.optimizer import (
-    MUON_OPTIMIZER_REGISTRY,
-    ADAM_OPTIMIZER_REGISTRY,
-    OPTIMIZER_REGISTRY,
+    FALLBACK_OPTIMIZER_REGISTRY,
+    MATRIX_OPTIMIZER_REGISTRY,
     SCHEDULER_REGISTRY,
+    LionOptimizer,
+    MuonOptimizer,
 )
 
 _MIXED_PRECISION = frozenset({"no", "bf16", "fp16"})
@@ -616,7 +617,7 @@ class TrainingConfig:
 
 @dataclass
 class OptimizerConfig:
-    optimizer_cls: str = "adamw"  # "adamw" | "adamc" | "adamh" | "lion" | "muonadam"
+    optimizer_cls: str = "composite"
     lr: float = 5e-4
     lr_mult: Dict[str, float] = field(default_factory=lambda: {"lm_head": 1.0})
     lr_scheduler_cls: str = "cosine_decay"
@@ -648,7 +649,7 @@ class OptimizerConfig:
             kwargs["adjust_lr_fn"] = None
 
     def __post_init__(self):
-        _check_value("optimizer_cls", self.optimizer_cls, OPTIMIZER_REGISTRY)
+        _check_value("optimizer_cls", self.optimizer_cls, ("composite",))
         _check_value("lr_scheduler_cls", self.lr_scheduler_cls, SCHEDULER_REGISTRY)
         if type(self.lr) not in (int, float) or not 0 < self.lr < math.inf:
             raise ValueError("optimizer.lr must be finite and positive")
@@ -659,26 +660,33 @@ class OptimizerConfig:
             min_lr = schedule.setdefault("min_lr", 1e-5)
             if type(min_lr) not in (int, float) or not 0 <= min_lr <= self.lr:
                 raise ValueError("min_lr must be between zero and optimizer.lr")
-        kwargs = self.optimizer_kwargs
-        if self.optimizer_cls in ADAM_OPTIMIZER_REGISTRY:
-            self._post_init_adam(self.optimizer_cls, kwargs)
-        elif self.optimizer_cls == "lion":
-            self._post_init_lion(kwargs)
-        elif self.optimizer_cls == "muonadam":
-            muon_cls = kwargs.setdefault("muon_cls", "muon")
-            _check_value("muon_cls", muon_cls, MUON_OPTIMIZER_REGISTRY)
-            muon_kwargs = kwargs.setdefault("muon_kwargs", {})
-            if not isinstance(muon_kwargs, dict):
-                muon_kwargs = {}
-                kwargs["muon_kwargs"] = muon_kwargs
-            self._post_init_muon(muon_cls, muon_kwargs)
-            adam_cls = kwargs.setdefault("adam_cls", "adamw")
-            _check_value("adam_cls", adam_cls, ADAM_OPTIMIZER_REGISTRY)
-            adam_kwargs = kwargs.setdefault("adam_kwargs", {})
-            if not isinstance(adam_kwargs, dict):
-                adam_kwargs = {}
-                kwargs["adam_kwargs"] = adam_kwargs
-            self._post_init_adam(adam_cls, adam_kwargs)
+        roles = self.optimizer_kwargs if isinstance(self.optimizer_kwargs, dict) else {}
+        self.optimizer_kwargs = {}
+        for role, registry in (
+            ("matrix", MATRIX_OPTIMIZER_REGISTRY),
+            ("fallback", FALLBACK_OPTIMIZER_REGISTRY),
+        ):
+            child = roles.get(role, {})
+            if not isinstance(child, dict):
+                child = {}
+            name = child.get("optimizer_cls", "adamw")
+            try:
+                optimizer_cls = registry[name]
+            except (KeyError, TypeError):
+                raise ValueError(f"unknown {role} optimizer: {name!r}") from None
+            options = child.get("optimizer_kwargs", {})
+            _check_type(f"{role}.optimizer_kwargs", options, dict)
+            options = options.copy()
+            if issubclass(optimizer_cls, MuonOptimizer):
+                self._post_init_muon(name, options)
+            elif issubclass(optimizer_cls, LionOptimizer):
+                self._post_init_lion(options)
+            else:
+                self._post_init_adam(name, options)
+            self.optimizer_kwargs[role] = {
+                "optimizer_cls": name,
+                "optimizer_kwargs": options,
+            }
 
 
 @dataclass

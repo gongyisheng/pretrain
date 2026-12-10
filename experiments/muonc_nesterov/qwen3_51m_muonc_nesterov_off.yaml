@@ -43,7 +43,7 @@ training:
   eval_steps: 100
 
 optimizer:
-  optimizer_cls: muonadam
+  optimizer_cls: composite
   lr: 1e-2
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
@@ -53,21 +53,23 @@ optimizer:
     # Match Nesterov's effective LR under stationary gradient noise using 1 / sqrt(1 + 2μ - 2μ³).
     '_proj\.weight$': 0.9808627142701484
   optimizer_kwargs:
-    adam_cls: adamw
-    adam_kwargs:
-      weight_decay: 0.1
-      betas:
-      - 0.9
-      - 0.99
-      eps: 1e-8
-    muon_cls: muonc
-    muon_kwargs:
-      weight_decay: 0.5
-      momentum: 0.99
-      nesterov: false
-      adjust_lr_fn: match_rms_adamw
-      eps: 1e-8
+    matrix:
+      optimizer_cls: muonc
+      optimizer_kwargs:
+        weight_decay: 0.5
+        momentum: 0.99
+        nesterov: false
+        adjust_lr_fn: match_rms_adamw
+        eps: 1e-8
 
+    fallback:
+      optimizer_cls: adamw
+      optimizer_kwargs:
+        weight_decay: 0.1
+        betas:
+        - 0.9
+        - 0.99
+        eps: 1e-8
 logging:
   wandb_project: pretrain-muonc-nesterov
   wandb_run_name: qwen3-51m-muonc-nesterov-off
