@@ -1,6 +1,6 @@
 #!/bin/bash
-# Run the Muon weight-decay sweep.
-# Usage: nohup bash experiments/muon_weight_decay/run_muon_wd.sh > logs/muon_weight_decay_muon.log 2>&1 &
+# Run the coarse Muon weight-decay sweep.
+# Usage: nohup bash experiments/muon_weight_decay/run_coarse.sh > logs/muon_weight_decay_coarse.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -16,4 +16,4 @@ for weight_decay in "${weight_decays[@]}"; do
     echo ""
 done
 
-echo "=== Muon weight-decay sweep complete ==="
+echo "=== Coarse Muon weight-decay sweep complete ==="
