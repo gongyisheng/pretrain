@@ -12,7 +12,7 @@ All five runs use dense Qwen3 51M on OpenWebText with `tokenizers/custom_bpe_50k
 
 | Config | Optimizer | Peak LR | Corrected decay groups | Approx. parameters |
 |---|---|---:|---|---:|
-| `qwen3_51m_adamw_lr1e-2` | AdamW | `1e-2` | None | 50.93M |
+| `qwen3_51m_adamw` | AdamW | `1e-2` | None | 50.93M |
 | `qwen3_51m_adamc_lr2e-3` | AdamC | `2e-3` | Matrix only | 50.93M |
 | `qwen3_51m_adamc_lr5e-3` | AdamC | `5e-3` | Matrix only | 50.93M |
 | `qwen3_51m_adamc_lr1e-2` | AdamC | `1e-2` | Matrix only | 50.93M |
@@ -35,7 +35,7 @@ Replace `0` with a free GPU index. The runner trains the AdamW `1e-2` baseline f
 
 | Config | Peak LR | Final validation loss | Final validation BPB | Status |
 |---|---:|---:|---:|---|
-| `qwen3_51m_adamw_lr1e-2` | `1e-2` | — | — | Not run |
+| `qwen3_51m_adamw` | `1e-2` | — | — | Not run |
 | `qwen3_51m_adamc_lr2e-3` | `2e-3` | — | — | Not run |
 | `qwen3_51m_adamc_lr5e-3` | `5e-3` | — | — | Not run |
 | `qwen3_51m_adamc_lr1e-2` | `1e-2` | — | — | Not run |

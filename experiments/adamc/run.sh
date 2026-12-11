@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-configs=(qwen3_51m_adamw_lr1e-2)
+configs=(qwen3_51m_adamw)
 for peak_lr in 2e-3 5e-3 1e-2 2e-2; do
     configs+=("qwen3_51m_adamc_lr${peak_lr}")
 done
