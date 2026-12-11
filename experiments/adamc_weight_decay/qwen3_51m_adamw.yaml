@@ -39,7 +39,7 @@ training:
   mixed_precision: bf16
   enable_torch_compile: true
   grad_clip: 1.0
-  checkpoint_dir: checkpoints/adamc_weight_decay/qwen3_51m_adamw_wd_0.5/
+  checkpoint_dir: checkpoints/adamc_weight_decay/qwen3_51m_adamw/
   checkpoint_every: 5000
   eval_every: 100
   eval_steps: 100
@@ -55,7 +55,7 @@ optimizer:
     matrix:
       optimizer_cls: adamw
       optimizer_kwargs:
-        weight_decay: 0.5
+        weight_decay: 0.1
         betas:
         - 0.9
         - 0.99
@@ -63,7 +63,7 @@ optimizer:
     fallback:
       optimizer_cls: adamw
       optimizer_kwargs:
-        weight_decay: 0.5
+        weight_decay: 0.1
         betas:
         - 0.9
         - 0.99
@@ -71,5 +71,5 @@ optimizer:
 
 logging:
   wandb_project: pretrain-adamc-weight-decay
-  wandb_run_name: qwen3-51m-adamw-wd-0.5
+  wandb_run_name: qwen3-51m-adamw
   log_every: 10
