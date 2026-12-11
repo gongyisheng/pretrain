@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run the AdamW baseline and the Qwen3-51M AdamC learning-rate sweep.
-# Usage: nohup bash experiments/adamc/run.sh > logs/adamc_51m.log 2>&1 &
+# Usage: nohup bash experiments/adamc/run.sh > logs/adamc.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
