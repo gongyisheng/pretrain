@@ -52,9 +52,6 @@ optimizer:
   lr_scheduler_kwargs:
     warmup_steps: 1500
     min_lr: 1e-5
-  lr_mult:
-    # Match Nesterov's effective LR under stationary gradient noise using 1 / sqrt(1 + 2μ - 2μ³).
-    '_proj\.weight$': 0.9808627142701484
   optimizer_kwargs:
     matrix:
       optimizer_cls: muonh
