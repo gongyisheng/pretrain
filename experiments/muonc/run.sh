@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run the Qwen3-51M MuonW baseline and MuonC learning-rate sweep.
-# Usage: nohup bash experiments/muonc/run.sh > logs/muonc_51m.log 2>&1 &
+# Usage: nohup bash experiments/muonc/run.sh > logs/muonc.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
