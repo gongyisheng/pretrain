@@ -65,6 +65,5 @@ CUDA_VISIBLE_DEVICES=0 uv run python scripts/train.py \
 ## Notes
 
 - The shared weight-decay coefficient applies to both decayed optimizer branches. Only MuonC hidden matrices receive corrected decay scaled by `lr / max_lr`; the AdamW companion uses ordinary AdamW decay. No-decay parameter groups remain exempt.
-- Attention sinks, accumulation 16, and AdamW β₂ `0.99` intentionally match the AdamC sweep; the [standard 200k MuonC experiment](../muonc/qwen3_51m_muonc_steps_200k.yaml) uses accumulation 4 and AdamW β₂ `0.95`.
 - Checkpoints every 20,000 steps intentionally match the 200k-step regime instead of the general experiment default of 5,000.
 - Compare validation loss and BPB at equal token counts. A 10k-step screen follows the prefix of the full 200k-step schedule; train selected finalists from scratch to 200k steps.
