@@ -23,6 +23,9 @@ model:
   pos_emb_kwargs:
     rope_theta: 10000.0
   dropout_embd: 0.0
+  init_method: lecun
+  init_std: 0.02
+  init_distribution: normal
 
 data:
   dataset: openwebtext
@@ -44,7 +47,7 @@ training:
 
 optimizer:
   optimizer_cls: composite
-  lr: 1e-2
+  lr: 5e-3
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
     warmup_steps: 1500
@@ -61,11 +64,10 @@ optimizer:
         nesterov: false
         adjust_lr_fn: null
         eps: 1e-8
-
     fallback:
       optimizer_cls: adamw
       optimizer_kwargs:
-        weight_decay: 0.1
+        weight_decay: 0.05
         betas:
         - 0.9
         - 0.99
