@@ -55,3 +55,5 @@ Fused operations must support float32, float16, and bfloat16. Preserve the calle
 ## Experiments
 
 Each `experiments/` folder is self-contained and must include a `README.md` covering the hypothesis, setup table (configs, key parameters, approximate parameter count), run command, results table, and notes. Experiment YAML must explicitly set `batch_size: 16`, `gradient_accumulation_steps: 16`, `checkpoint_every: 5000`, `eval_every: 100`, and `eval_steps: 100` unless intentionally changed. Build sweep config lists in `run.sh` with nested loops over swept axes.
+
+After the shebang, include a one-line description and a `# Usage: nohup bash experiments/<experiment>/<script>.sh > logs/<run>.log 2>&1 &` example in every experiment launcher (`run.sh` and `run_*.sh`). Use the actual script path from the repository root and a distinct log file for each launcher.
