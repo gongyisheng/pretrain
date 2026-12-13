@@ -56,7 +56,7 @@ optimizer:
         betas:
         - 0.9
         - 0.95
-        eps: 1e-8
+        adam_eps: 1e-8
     fallback:
       optimizer_cls: adamw
       optimizer_kwargs:
@@ -64,7 +64,7 @@ optimizer:
         betas:
         - 0.9
         - 0.95
-        eps: 1e-8
+        adam_eps: 1e-8
 
 logging:
   wandb_project: pretrain-mla

@@ -60,7 +60,8 @@ optimizer:
         momentum: 0.99
         nesterov: true
         adjust_lr_fn: null
-        eps: 1e-8
+        muon_eps: 1e-8
+        hyperball_eps: 1e-10
     fallback:
       optimizer_cls: adamw
       optimizer_kwargs:
@@ -68,7 +69,7 @@ optimizer:
         betas:
         - 0.95
         - 0.999
-        eps: 1e-8
+        adam_eps: 1e-8
 
 logging:
   wandb_project: pretrain-muonh-b1-b2

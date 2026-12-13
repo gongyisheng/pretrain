@@ -373,7 +373,9 @@ class Trainer:
                     f"Loss is {accum_loss} at step {self.step}, stopping training"
                 )
 
-            self.metrics.snapshot_pre_step(self.model, self.step, self.scaler)
+            self.metrics.snapshot_pre_step(
+                self.model, self.step, self.scaler, self.optimizer
+            )
             self.scaler.step(self.optimizer)
             self.scaler.update()
 

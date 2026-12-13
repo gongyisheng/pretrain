@@ -63,7 +63,7 @@ optimizer:
         momentum: 0.95
         nesterov: true
         adjust_lr_fn: match_rms_adamw
-        eps: 1e-8
+        muon_eps: 1e-8
 
     fallback:
       optimizer_cls: adamw
@@ -72,7 +72,7 @@ optimizer:
         betas:
         - 0.9
         - 0.95
-        eps: 1e-8
+        adam_eps: 1e-8
 logging:
   wandb_project: pretrain-latent-moe
   wandb_run_name: qwen3-76m-a42m-l128-e64

@@ -8,9 +8,6 @@ if TYPE_CHECKING:
     from src.utils.config import TrainConfig
 
 
-AdamWOptimizer = torch.optim.AdamW
-
-
 def _is_matrix(name: str, param: torch.nn.Parameter) -> bool:
     """Exclude bias vectors even when experts stack them in a 2-D tensor."""
     return param.ndim >= 2 and "bias" not in name
@@ -31,7 +28,45 @@ def _is_hidden_matrix_group(param_group: dict) -> bool:
     )
 
 
-class AdamCOptimizer(torch.optim.AdamW):
+class AdamWOptimizer(torch.optim.AdamW):
+    """Keep adam_eps for training and eps for PyTorch's AdamW step."""
+
+    def __init__(
+        self,
+        params,
+        lr: float = 1e-3,
+        betas=(0.9, 0.999),
+        adam_eps: float = 1e-8,
+        weight_decay: float = 1e-2,
+        amsgrad: bool = False,
+        maximize: bool = False,
+        foreach: bool | None = None,
+        capturable: bool = False,
+        differentiable: bool = False,
+        fused: bool | None = None,
+    ):
+        super().__init__(
+            params,
+            lr=lr,
+            betas=betas,
+            eps=adam_eps,
+            weight_decay=weight_decay,
+            amsgrad=amsgrad,
+            maximize=maximize,
+            foreach=foreach,
+            capturable=capturable,
+            differentiable=differentiable,
+            fused=fused,
+        )
+        self.defaults["adam_eps"] = adam_eps
+
+    def add_param_group(self, param_group):
+        super().add_param_group(param_group)
+        param_group.setdefault("adam_eps", self.defaults["eps"])
+        param_group["eps"] = param_group["adam_eps"]
+
+
+class AdamCOptimizer(AdamWOptimizer):
     """AdamC with corrected decay for selected groups. https://arxiv.org/abs/2506.02285"""
 
     @torch.no_grad()
@@ -56,21 +91,61 @@ def _hyperball_step(
     direction: torch.Tensor,
     radius: torch.Tensor,
     lr: float,
-    eps: float,
+    hyperball_eps: float,
+    hyperball_norms: dict | None,
 ) -> None:
     direction = direction.to(dtype=radius.dtype)
     direction_norm = direction.norm(dim=(-2, -1), keepdim=True)
-    direction = direction / direction_norm.clamp_min(eps)
-    trial = param.to(dtype=radius.dtype) - lr * radius * direction
-    trial_norm = trial.norm(dim=(-2, -1), keepdim=True)
-    projected = radius * trial / trial_norm.clamp_min(eps)
-    param.copy_(torch.where((direction_norm > 0) & (trial_norm > 0), projected, param))
+    direction = direction / direction_norm.clamp_min(hyperball_eps)
+    unprojected = param.to(dtype=radius.dtype) - lr * radius * direction
+    unprojected_norm = unprojected.norm(dim=(-2, -1), keepdim=True)
+    if hyperball_norms is not None:
+        hyperball_norms[param] = direction_norm, unprojected_norm
+    projected = radius * unprojected / unprojected_norm.clamp_min(hyperball_eps)
+    param.copy_(
+        torch.where((direction_norm > 0) & (unprojected_norm > 0), projected, param)
+    )
 
 
 class AdamHOptimizer(torch.optim.Adam):
     """Adam on fixed Frobenius spheres. https://arxiv.org/abs/2606.16899"""
 
     selects_matrix = staticmethod(is_hidden_matrix)
+    hyperball_norms: dict | None = None
+
+    def __init__(
+        self,
+        params,
+        lr: float = 1e-3,
+        betas=(0.9, 0.999),
+        adam_eps: float = 1e-8,
+        weight_decay: float = 0.0,
+        amsgrad: bool = False,
+        foreach: bool | None = None,
+        maximize: bool = False,
+        capturable: bool = False,
+        differentiable: bool = False,
+        fused: bool | None = None,
+        decoupled_weight_decay: bool = False,
+        hyperball_eps: float = 1e-10,
+    ):
+        super().__init__(
+            params,
+            lr=lr,
+            betas=betas,
+            eps=adam_eps,
+            weight_decay=weight_decay,
+            amsgrad=amsgrad,
+            foreach=foreach,
+            maximize=maximize,
+            capturable=capturable,
+            differentiable=differentiable,
+            fused=fused,
+            decoupled_weight_decay=decoupled_weight_decay,
+        )
+        for group in [self.defaults, *self.param_groups]:
+            group.setdefault("adam_eps", group.pop("eps"))
+            group.setdefault("hyperball_eps", hyperball_eps)
 
     def add_param_group(self, param_group):
         super().add_param_group(param_group)
@@ -87,7 +162,7 @@ class AdamHOptimizer(torch.optim.Adam):
         for group in self.param_groups:
             lr = group["lr"]
             beta1, beta2 = group["betas"]
-            eps = group["eps"]
+            adam_eps = group["adam_eps"]
             for param in group["params"]:
                 if param.grad is None:
                     continue
@@ -111,10 +186,16 @@ class AdamHOptimizer(torch.optim.Adam):
                 if lr == 0.0:
                     continue
                 step = state["step"]
-                denom = exp_avg_sq.sqrt().div_(math.sqrt(1 - beta2**step)).add_(eps)
+                denom = exp_avg_sq.sqrt().div_(math.sqrt(1 - beta2**step))
+                denom.add_(adam_eps)
                 direction = exp_avg.div(denom).div_(1 - beta1**step)
                 _hyperball_step(
-                    param, direction, state["radius"], lr, torch.finfo(dtype).tiny
+                    param,
+                    direction,
+                    state["radius"],
+                    lr,
+                    group["hyperball_eps"],
+                    self.hyperball_norms,
                 )
         return loss
 
@@ -232,13 +313,13 @@ def adjust_muon_lr(
     return lr * ratio
 
 
-def _ns_iterate(X, a, b, c, ns_steps, eps):
+def _ns_iterate(X, a, b, c, ns_steps, muon_eps):
     """Run quintic Newton-Schulz on a batch of matrices."""
     transposed = X.size(-2) > X.size(-1)  # work on the smaller Gram side
     if transposed:
         X = X.mT
     # Spectral norm <= 1 via per-matrix Frobenius norm.
-    X = X / X.norm(dim=(-2, -1), keepdim=True).clamp(min=eps)
+    X = X / X.norm(dim=(-2, -1), keepdim=True).clamp_min(muon_eps)
     for _ in range(ns_steps):
         gram = X @ X.mT
         gram_update = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
@@ -246,7 +327,7 @@ def _ns_iterate(X, a, b, c, ns_steps, eps):
     return X.mT if transposed else X
 
 
-def _newton_schulz(grad, ns_coefficients, max_batch_elems, ns_steps, eps):
+def _newton_schulz(grad, ns_coefficients, max_batch_elems, ns_steps, muon_eps):
     """Orthogonalize 2D or batched matrix gradients in bfloat16 chunks."""
     a, b, c = ns_coefficients
     dim_out, dim_in = grad.size(-2), grad.size(-1)
@@ -256,12 +337,12 @@ def _newton_schulz(grad, ns_coefficients, max_batch_elems, ns_steps, eps):
     if X.size(0) > max_batch:
         X = torch.cat(
             [
-                _ns_iterate(X[i : i + max_batch], a, b, c, ns_steps, eps)
+                _ns_iterate(X[i : i + max_batch], a, b, c, ns_steps, muon_eps)
                 for i in range(0, X.size(0), max_batch)
             ]
         )
     else:
-        X = _ns_iterate(X, a, b, c, ns_steps, eps)
+        X = _ns_iterate(X, a, b, c, ns_steps, muon_eps)
     return X.reshape(*leading, dim_out, dim_in)
 
 
@@ -279,7 +360,7 @@ class MuonOptimizer(torch.optim.Optimizer):
         nesterov: bool = True,
         ns_coefficients=(3.4445, -4.7750, 2.0315),
         ns_max_batch_elems: int = 8_000_000,
-        eps: float = 1e-8,
+        muon_eps: float = 1e-8,
         ns_steps: int = 5,
         adjust_lr_fn: str | None = None,
     ):
@@ -290,7 +371,7 @@ class MuonOptimizer(torch.optim.Optimizer):
             nesterov=nesterov,
             ns_coefficients=tuple(ns_coefficients),
             ns_max_batch_elems=ns_max_batch_elems,
-            eps=eps,
+            muon_eps=muon_eps,
             ns_steps=ns_steps,
             adjust_lr_fn=adjust_lr_fn,
         )
@@ -340,7 +421,7 @@ class MuonOptimizer(torch.optim.Optimizer):
                     group["ns_coefficients"],
                     group["ns_max_batch_elems"],
                     group["ns_steps"],
-                    group["eps"],
+                    group["muon_eps"],
                 )
 
                 adjusted_lr = adjust_muon_lr(
@@ -369,7 +450,7 @@ class MuonCOptimizer(MuonOptimizer):
         nesterov: bool = True,
         ns_coefficients=(3.4445, -4.7750, 2.0315),
         ns_max_batch_elems: int = 8_000_000,
-        eps: float = 1e-8,
+        muon_eps: float = 1e-8,
         ns_steps: int = 5,
         adjust_lr_fn: str | None = None,
     ):
@@ -381,7 +462,7 @@ class MuonCOptimizer(MuonOptimizer):
             nesterov=nesterov,
             ns_coefficients=ns_coefficients,
             ns_max_batch_elems=ns_max_batch_elems,
-            eps=eps,
+            muon_eps=muon_eps,
             ns_steps=ns_steps,
             adjust_lr_fn=adjust_lr_fn,
         )
@@ -408,6 +489,37 @@ class MuonCOptimizer(MuonOptimizer):
 
 class MuonHOptimizer(MuonOptimizer):
     """Muon on fixed Frobenius spheres. https://arxiv.org/abs/2606.16899"""
+
+    hyperball_norms: dict | None = None
+
+    def __init__(
+        self,
+        params,
+        lr: float,
+        weight_decay: float = 0.1,
+        momentum: float = 0.95,
+        nesterov: bool = True,
+        ns_coefficients=(3.4445, -4.7750, 2.0315),
+        ns_max_batch_elems: int = 8_000_000,
+        muon_eps: float = 1e-8,
+        ns_steps: int = 5,
+        adjust_lr_fn: str | None = None,
+        hyperball_eps: float = 1e-10,
+    ):
+        super().__init__(
+            params,
+            lr=lr,
+            weight_decay=weight_decay,
+            momentum=momentum,
+            nesterov=nesterov,
+            ns_coefficients=ns_coefficients,
+            ns_max_batch_elems=ns_max_batch_elems,
+            muon_eps=muon_eps,
+            ns_steps=ns_steps,
+            adjust_lr_fn=adjust_lr_fn,
+        )
+        for group in [self.defaults, *self.param_groups]:
+            group.setdefault("hyperball_eps", hyperball_eps)
 
     def add_param_group(self, param_group):
         super().add_param_group(param_group)
@@ -458,12 +570,17 @@ class MuonHOptimizer(MuonOptimizer):
                     group["ns_coefficients"],
                     group["ns_max_batch_elems"],
                     group["ns_steps"],
-                    group["eps"],
+                    group["muon_eps"],
                 )
 
                 for p, direction in zip(params, ortho.unbind(0)):
                     _hyperball_step(
-                        p, direction, self.state[p]["radius"], lr, group["eps"]
+                        p,
+                        direction,
+                        self.state[p]["radius"],
+                        lr,
+                        group["hyperball_eps"],
+                        self.hyperball_norms,
                     )
         return loss
 

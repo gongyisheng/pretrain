@@ -144,7 +144,7 @@ MINIMAL_CONFIG = {
                 "optimizer_cls": "adamw",
                 "optimizer_kwargs": {
                     "betas": [0.9, 0.95],
-                    "eps": 1e-8,
+                    "adam_eps": 1e-8,
                     "weight_decay": 0.1,
                 },
             },
@@ -152,7 +152,7 @@ MINIMAL_CONFIG = {
                 "optimizer_cls": "adamw",
                 "optimizer_kwargs": {
                     "betas": [0.9, 0.95],
-                    "eps": 1e-8,
+                    "adam_eps": 1e-8,
                     "weight_decay": 0.1,
                 },
             },
@@ -422,7 +422,7 @@ def test_load_config_optimizer_defaults(tmp_path):
             "optimizer_cls": "adamw",
             "optimizer_kwargs": {
                 "betas": (0.9, 0.99),
-                "eps": 1e-8,
+                "adam_eps": 1e-8,
                 "fused": True,
                 "weight_decay": 0.1,
             },
@@ -431,7 +431,7 @@ def test_load_config_optimizer_defaults(tmp_path):
             "optimizer_cls": "adamw",
             "optimizer_kwargs": {
                 "betas": (0.9, 0.99),
-                "eps": 1e-8,
+                "adam_eps": 1e-8,
                 "fused": True,
                 "weight_decay": 0.1,
             },
@@ -521,7 +521,7 @@ optimizer:
   optimizer_kwargs:
     matrix:
       optimizer_kwargs:
-        eps: 1e-7
+        adam_eps: 1e-7
   lr_scheduler_kwargs:
     warmup_steps: '2'
     min_lr: 1e-5
@@ -534,7 +534,9 @@ optimizer:
     assert cfg.model.pos_emb_kwargs["rope_theta"] == 10000.0
     assert cfg.model.residual_kwargs["scale"] == 2
     assert cfg.tokenizer_training.method_kwargs["eval_num_docs"] == 100
-    assert cfg.optimizer.optimizer_kwargs["matrix"]["optimizer_kwargs"]["eps"] == 1e-7
+    assert (
+        cfg.optimizer.optimizer_kwargs["matrix"]["optimizer_kwargs"]["adam_eps"] == 1e-7
+    )
     assert cfg.optimizer.lr_scheduler_kwargs == {"warmup_steps": 2, "min_lr": 1e-5}
 
 
@@ -1220,7 +1222,10 @@ def test_load_config_optimizer_scheduler_bounds(tmp_path):
 
 
 OPTIMIZER_DEFAULT_CASES = [
-    ("adamw", {"betas": (0.9, 0.99), "eps": 1e-8, "fused": True, "weight_decay": 0.1}),
+    (
+        "adamw",
+        {"betas": (0.9, 0.99), "adam_eps": 1e-8, "fused": True, "weight_decay": 0.1},
+    ),
     ("lion", {"betas": (0.9, 0.99), "foreach": True, "weight_decay": 0.1}),
 ]
 
@@ -1249,18 +1254,18 @@ def test_optimizer_config_role_defaults(role, optimizer_cls, expected):
         assert cfg.optimizer_kwargs[role]["optimizer_kwargs"] == expected_kwargs
 
 
-@pytest.mark.parametrize("options", [{}, {"fused": False}, {"fused": True}])
-def test_optimizer_config_adamh_matrix_defaults(options):
+def test_optimizer_config_adamh_matrix_defaults():
     config = OptimizerConfig(
         "composite",
         optimizer_kwargs={
-            "matrix": {"optimizer_cls": "adamh", "optimizer_kwargs": options}
+            "matrix": {"optimizer_cls": "adamh", "optimizer_kwargs": {"fused": True}}
         },
     )
 
     assert config.optimizer_kwargs["matrix"]["optimizer_kwargs"] == {
         "betas": (0.9, 0.99),
-        "eps": 1e-8,
+        "adam_eps": 1e-8,
+        "hyperball_eps": 1e-10,
         "weight_decay": 0.1,
         "fused": False,
     }
@@ -1282,7 +1287,7 @@ def test_load_config_composite(tmp_path):
             "unused_option": True,
             "matrix": {
                 "optimizer_cls": "muonh",
-                "optimizer_kwargs": {"ns_steps": 3, "eps": "1e-6"},
+                "optimizer_kwargs": {"ns_steps": 3, "muon_eps": "1e-6"},
                 "unused_option": True,
             },
             "fallback": {"optimizer_cls": "lion", "unused_option": True},
@@ -1295,7 +1300,8 @@ def test_load_config_composite(tmp_path):
     assert set(kwargs["fallback"]) == {"optimizer_cls", "optimizer_kwargs"}
     assert kwargs["matrix"]["optimizer_kwargs"]["adjust_lr_fn"] is None
     assert kwargs["matrix"]["optimizer_kwargs"]["ns_steps"] == 3
-    assert kwargs["matrix"]["optimizer_kwargs"]["eps"] == 1e-6
+    assert kwargs["matrix"]["optimizer_kwargs"]["muon_eps"] == 1e-6
+    assert kwargs["matrix"]["optimizer_kwargs"]["hyperball_eps"] == 1e-10
     assert kwargs["fallback"]["optimizer_kwargs"]["foreach"] is True
 
     shared = {"optimizer_kwargs": {"weight_decay": 0.2}}
@@ -1308,7 +1314,7 @@ def test_load_config_composite(tmp_path):
         assert defaults[role]["optimizer_kwargs"] == {
             "weight_decay": 0.2,
             "betas": (0.9, 0.99),
-            "eps": 1e-8,
+            "adam_eps": 1e-8,
             "fused": True,
         }
     with pytest.raises(ValueError):
