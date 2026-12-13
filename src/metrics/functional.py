@@ -291,19 +291,18 @@ def compute_eps_bound_ratios(optimizer: CompositeOptimizer) -> dict[str, float]:
     if not counts:
         return {}
     # Transfer all counts once and weight global ratios by eligible values.
-    metrics = {}
+    parameter_ratios = {}
     totals = {}
     pairs = torch.stack(counts).view(-1, 2).tolist()
     for (metric, name), (hits, eligible) in zip(keys, pairs, strict=True):
         if not eligible:
             continue
         key = f"{metric}_eps_bound_ratio"
-        metrics[f"{key}/{name}"] = hits / eligible
+        parameter_ratios[f"{key}/{name}"] = hits / eligible
         total_hits, total_eligible = totals.get(key, (0, 0))
         totals[key] = total_hits + hits, total_eligible + eligible
-    for key, (hits, eligible) in totals.items():
-        metrics[key] = hits / eligible
-    return metrics
+    global_ratios = {key: hits / eligible for key, (hits, eligible) in totals.items()}
+    return global_ratios | parameter_ratios
 
 
 @torch.no_grad()

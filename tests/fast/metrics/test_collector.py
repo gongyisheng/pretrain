@@ -291,7 +291,9 @@ def test_metrics_collector_log_train_eps_bound_ratios(matrix_cls):
         expected["optim/adam_eps_bound_ratio"] = 0.5
         expected["optim/muon_eps_bound_ratio"] = 2 / 3
         expected["optim/muon_eps_bound_ratio/experts"] = 2 / 3
-    assert {k: v for k, v in metrics.items() if "eps_bound_ratio" in k} == expected
+    ratios = {k: v for k, v in metrics.items() if "eps_bound_ratio" in k}
+    assert ratios == expected
+    assert list(ratios) == sorted(ratios, key=lambda name: "eps_bound_ratio/" in name)
     assert "optim/param_step_norm" not in metrics
     assert "optim/adam_momentum_norm" not in metrics
 
