@@ -216,8 +216,8 @@ def test_step_norms_present_on_log_step():
     _do_step(tracker, model, opt, scaler, step=1)
     d = tracker.log_train(step=2, model=model, optimizer=opt)
     assert "optim/param_step_norm" in d
-    assert "optim/momentum_norm" in d
-    assert "optim/variance_norm" in d  # AdamW has a second moment
+    assert "optim/adam_momentum_norm" in d
+    assert "optim/adam_variance_norm" in d
 
 
 def test_step_norms_gated_off_non_log_steps():
@@ -240,7 +240,8 @@ def test_step_norms_absent_when_disabled():
     assert tracker._param_snapshot is None
     d = tracker.log_train(step=1, model=model, optimizer=opt)
     assert "optim/param_step_norm" not in d
-    assert "optim/momentum_norm" not in d
+    assert "optim/adam_momentum_norm" not in d
+    assert "optim/adam_variance_norm" not in d
 
 
 @pytest.mark.parametrize("matrix_cls", ["adamh", "muonh"])
@@ -291,12 +292,16 @@ def test_metrics_collector_log_train_eps_bound_ratios(matrix_cls):
         expected["optim/muon_eps_bound_ratio"] = 2 / 3
         expected["optim/muon_eps_bound_ratio/experts"] = 2 / 3
     assert {k: v for k, v in metrics.items() if "eps_bound_ratio" in k} == expected
+    assert "optim/param_step_norm" not in metrics
+    assert "optim/adam_momentum_norm" not in metrics
 
+    cfg.logging.log_optimizer_step_norms = True
     cfg.logging.log_optimizer_eps_bound_ratios = False
     _do_step(tracker, model, optimizer, scaler, step=3)
-    assert not any(
-        "eps_bound_ratio" in k for k in tracker.log_train(4, model, optimizer)
-    )
+    metrics = tracker.log_train(4, model, optimizer)
+    assert "optim/param_step_norm" in metrics
+    assert "optim/adam_momentum_norm" in metrics
+    assert not any("eps_bound_ratio" in k for k in metrics)
 
 
 @pytest.mark.parametrize("log_effective_lr", [True, False])
@@ -334,7 +339,11 @@ def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_
         scheduler.step()
 
     assert [step for step, _ in tracker.logger.logs] == [2, 4]
-    for key in ("optim/param_step_norm", "optim/momentum_norm", "optim/variance_norm"):
+    for key in (
+        "optim/param_step_norm",
+        "optim/adam_momentum_norm",
+        "optim/adam_variance_norm",
+    ):
         assert key in tracker.logger.logs[0][1]
         assert key not in tracker.logger.logs[1][1]
     assert tracker.logger.logs[0][1]["optim/adam_eps_bound_ratio"] == 0.0

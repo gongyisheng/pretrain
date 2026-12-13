@@ -186,28 +186,6 @@ def compute_param_step_norm(
     return total_sq.sqrt().item() if total_sq is not None else 0.0
 
 
-def _aggregate_state_norm(optimizer: CompositeOptimizer, key: str) -> float | None:
-    """Return the L2 norm of optimizer buffers for `key`, or `None`."""
-    total_sq: torch.Tensor | None = None
-    for state in optimizer.state.values():
-        buf = state.get(key)
-        if buf is None:
-            continue
-        sq = buf.pow(2).sum()
-        total_sq = sq if total_sq is None else total_sq + sq
-    return total_sq.sqrt().item() if total_sq is not None else None
-
-
-def compute_momentum_norm(optimizer: CompositeOptimizer) -> float | None:
-    """Return the L2 norm of first-moment buffers, or `None`."""
-    return _aggregate_state_norm(optimizer, key="exp_avg")
-
-
-def compute_variance_norm(optimizer: CompositeOptimizer) -> float | None:
-    """Return the L2 norm of second-moment buffers, or `None`."""
-    return _aggregate_state_norm(optimizer, key="exp_avg_sq")
-
-
 def _optimizer_groups(optimizer: CompositeOptimizer) -> dict:
     groups_by_family = {}
     for child in (optimizer.matrix, optimizer.fallback):
@@ -223,6 +201,30 @@ def _optimizer_groups(optimizer: CompositeOptimizer) -> dict:
             (child, group) for group in child.param_groups
         )
     return groups_by_family
+
+
+@torch.no_grad()
+def compute_optimizer_state_norms(optimizer: CompositeOptimizer) -> dict[str, float]:
+    """Return model-wide L2 norms of initialized buffers by optimizer family."""
+    buffer_names = {
+        "adam": {"exp_avg": "adam_momentum_norm", "exp_avg_sq": "adam_variance_norm"},
+        "muon": {"momentum_buffer": "muon_momentum_norm"},
+        "lion": {"exp_avg": "lion_momentum_norm"},
+    }
+    metrics = {}
+    for family, groups in _optimizer_groups(optimizer).items():
+        states = [
+            child.state[param]
+            for child, group in groups
+            for param in group["params"]
+            if param in child.state
+        ]
+        for key, name in buffer_names[family].items():
+            buffers = [state[key] for state in states if key in state]
+            if buffers:
+                norms = torch._foreach_norm(buffers)
+                metrics[name] = torch.stack(norms).norm().item()
+    return metrics
 
 
 def _active_parameters(child, group: dict, family: str, group_idx: int):

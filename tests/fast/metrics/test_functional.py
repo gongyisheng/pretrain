@@ -489,75 +489,58 @@ def test_compute_effective_lr_composite():
     )
 
 
-def _linear_composite_optimizer(model, optimizer_cls: str) -> CompositeOptimizer:
-    return CompositeOptimizer(
-        [model.weight],
-        [model.bias],
-        lr=1e-3,
-        matrix_cls=optimizer_cls,
-        fallback_cls=optimizer_cls,
+def _optimizer_state_norms_after_step(matrix_cls: str, fallback_cls: str):
+    matrix = torch.nn.Parameter(torch.zeros(2, 2, dtype=torch.float64))
+    fallback = torch.nn.Parameter(torch.zeros(4, dtype=torch.float64))
+    matrix_kwargs = (
+        {"momentum": 0.0} if matrix_cls == "muonw" else {"betas": (0.0, 0.0)}
     )
+    optimizer = CompositeOptimizer(
+        [matrix],
+        [fallback],
+        lr=1e-3,
+        matrix_cls=matrix_cls,
+        matrix_kwargs=matrix_kwargs,
+        fallback_cls=fallback_cls,
+        fallback_kwargs={"betas": (0.0, 0.0)},
+    )
+    assert metric_utils.compute_optimizer_state_norms(optimizer) == {}
+
+    matrix.grad = torch.full_like(matrix, 1.5)
+    fallback.grad = torch.full_like(fallback, 2.0)
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)
+    return metric_utils.compute_optimizer_state_norms(optimizer)
 
 
-def test_momentum_norm_reads_exp_avg_buffers():
-    """compute_momentum_norm = sqrt(sum_p ||state[p]['exp_avg']||^2)."""
-    torch.manual_seed(0)
-    model = torch.nn.Linear(4, 3, bias=True)
-    opt = _linear_composite_optimizer(model, "lion")
-    # Lion populates state on first step; one no-op step seeds exp_avg=0 buffers.
-    for p in model.parameters():
-        p.grad = torch.zeros_like(p)
-    opt.step()
-    fill = 0.5
-    for p in model.parameters():
-        opt.state[p]["exp_avg"].fill_(fill)
-    n_params = sum(p.numel() for p in model.parameters())
-    expected = fill * math.sqrt(n_params)
-    actual = metric_utils.compute_momentum_norm(opt)
-    assert math.isclose(actual, expected, rel_tol=1e-5)
+def test_compute_optimizer_state_norms_adamw():
+    assert _optimizer_state_norms_after_step("adamw", "adamw") == {
+        "adam_momentum_norm": 5.0,
+        "adam_variance_norm": math.hypot(4.5, 8.0),
+    }
 
 
-def test_momentum_norm_none_when_no_state():
-    """Before any optimizer.step(), no state buffers exist → None."""
-    model = torch.nn.Linear(4, 2)
-    opt = _linear_composite_optimizer(model, "lion")
-    assert metric_utils.compute_momentum_norm(opt) is None
+def test_compute_optimizer_state_norms_adamw_lion():
+    assert _optimizer_state_norms_after_step("adamw", "lion") == {
+        "adam_momentum_norm": 3.0,
+        "adam_variance_norm": 4.5,
+        "lion_momentum_norm": 4.0,
+    }
 
 
-def test_variance_norm_reads_exp_avg_sq_buffers():
-    """compute_variance_norm = sqrt(sum_p ||state[p]['exp_avg_sq']||^2)."""
-    torch.manual_seed(0)
-    model = torch.nn.Linear(4, 3, bias=True)
-    opt = _linear_composite_optimizer(model, "adamw")
-    for p in model.parameters():
-        p.grad = torch.zeros_like(p)
-    opt.step()
-    fill = 0.25
-    for p in model.parameters():
-        opt.state[p]["exp_avg_sq"].fill_(fill)
-    n_params = sum(p.numel() for p in model.parameters())
-    expected = fill * math.sqrt(n_params)
-    actual = metric_utils.compute_variance_norm(opt)
-    assert math.isclose(actual, expected, rel_tol=1e-5)
+def test_compute_optimizer_state_norms_muonw_adamw():
+    assert _optimizer_state_norms_after_step("muonw", "adamw") == {
+        "muon_momentum_norm": 3.0,
+        "adam_momentum_norm": 4.0,
+        "adam_variance_norm": 8.0,
+    }
 
 
-def test_variance_norm_none_for_lion():
-    """Lion stores only exp_avg (no second moment) → None."""
-    torch.manual_seed(0)
-    model = torch.nn.Linear(4, 3)
-    opt = _linear_composite_optimizer(model, "lion")
-    for p in model.parameters():
-        p.grad = torch.zeros_like(p)
-    opt.step()
-    assert "exp_avg" in opt.state[next(iter(opt.state))]  # sanity
-    assert metric_utils.compute_variance_norm(opt) is None
-
-
-def test_variance_norm_none_before_first_step():
-    """No optimizer state yet → None."""
-    model = torch.nn.Linear(4, 2)
-    opt = _linear_composite_optimizer(model, "adamw")
-    assert metric_utils.compute_variance_norm(opt) is None
+def test_compute_optimizer_state_norms_muonw_lion():
+    assert _optimizer_state_norms_after_step("muonw", "lion") == {
+        "muon_momentum_norm": 3.0,
+        "lion_momentum_norm": 4.0,
+    }
 
 
 # ---------------------------------------------------------------------------
