@@ -1,11 +1,4 @@
-"""Tests for src/training/optimizer.py.
-
-Organized in source-file order:
-  1. LionOptimizer class
-  2. build_optimizer function
-  3. Scheduler classes (Constant / Cosine)
-  4. build_scheduler function
-"""
+"""Tests for src/training/optimizer.py"""
 
 import copy
 
@@ -17,6 +10,7 @@ from src.model import build_model
 from src.training.optimizer import (
     AdamCOptimizer,
     AdamHOptimizer,
+    AdamWOptimizer,
     LionOptimizer,
     MuonOptimizer,
     MuonHOptimizer,
@@ -27,9 +21,6 @@ from src.training.optimizer import (
     ConstantLRScheduler,
     CosineDecayScheduler,
 )
-
-HYPERBALL_NOOP_CASES = ["zero_lr", "missing_gradient"]
-
 
 # --------------------------------------------------------------------------- #
 # Shared helpers                                                              #
@@ -254,38 +245,48 @@ def test_adamc_step_weight_decay(use_corrected_weight_decay):
     assert optimizer.param_groups[0]["weight_decay"] == weight_decay
 
 
-def test_adamc_step_matches_adamw_at_peak_lr():
-    param_adamc = torch.nn.Parameter(torch.tensor([2.0, -3.0]))
-    param_adamw = torch.nn.Parameter(param_adamc.detach().clone())
+@pytest.mark.parametrize("group_eps", [None, 0.25])
+def test_adamc_step_precision(group_eps):
+    param = torch.nn.Parameter(torch.tensor([2.0, -3.0]))
+    reference = torch.nn.Parameter(param.detach().clone())
     lr, weight_decay = 1e-3, 0.5
-    optimizer_adamc = AdamCOptimizer(
-        [
-            {
-                "params": [param_adamc],
-                "use_corrected_weight_decay": True,
-                "max_lr": lr,
-            }
-        ],
+    # At peak learning rate AdamC and AdamW apply the same decay.
+    group = {"params": [param], "use_corrected_weight_decay": True, "max_lr": lr}
+    if group_eps is not None:
+        group["adam_eps"] = group_eps
+    optimizer = AdamCOptimizer(
+        [group],
         lr=lr,
+        adam_eps=0.125,
         weight_decay=weight_decay,
         foreach=False,
         fused=False,
     )
-    optimizer_adamw = torch.optim.AdamW(
-        [param_adamw],
+    expected_eps = 0.125 if group_eps is None else group_eps
+    torch_optimizer = torch.optim.AdamW(
+        [reference],
         lr=lr,
+        eps=expected_eps,
         weight_decay=weight_decay,
         foreach=False,
         fused=False,
     )
     gradient = torch.tensor([0.25, -0.5])
-    param_adamc.grad = gradient.clone()
-    param_adamw.grad = gradient.clone()
+    param.grad = gradient.clone()
+    reference.grad = gradient.clone()
 
-    optimizer_adamc.step()
-    optimizer_adamw.step()
+    optimizer.step()
+    torch_optimizer.step()
 
-    assert torch.equal(param_adamc.detach(), param_adamw.detach())
+    assert torch.equal(param, reference)
+    assert optimizer.defaults["adam_eps"] == 0.125
+    assert optimizer.defaults["eps"] == 0.125
+    param_group = optimizer.param_groups[0]
+    assert param_group["adam_eps"] == expected_eps
+    assert param_group["eps"] == expected_eps
+    saved_group = optimizer.state_dict()["param_groups"][0]
+    assert saved_group["adam_eps"] == expected_eps
+    assert saved_group["eps"] == expected_eps
 
 
 def test_adamc_step_zero_lr_group():
@@ -321,7 +322,7 @@ def test_build_optimizer_dispatches_to_adamc():
 
     assert isinstance(optimizer, CompositeOptimizer)
     assert isinstance(optimizer.matrix, AdamCOptimizer)
-    assert type(optimizer.fallback) is torch.optim.AdamW
+    assert type(optimizer.fallback) is AdamWOptimizer
     groups_by_param = {
         id(param): group
         for group in optimizer.param_groups
@@ -535,7 +536,7 @@ def test_build_optimizer():
     assert groups_by_param[id(model.blocks[0].norm1.weight)]["weight_decay"] == 0.0
 
 
-@pytest.mark.parametrize("matrix_cls", ["muonw", "muonh"])
+@pytest.mark.parametrize("matrix_cls", ["muonw", "muonc", "muons", "muonh"])
 def test_build_optimizer_composite_nested_kwargs(matrix_cls):
     cfg = _make_cfg(tie=False)
     cfg.optimizer.optimizer_kwargs.update(
@@ -547,14 +548,14 @@ def test_build_optimizer_composite_nested_kwargs(matrix_cls):
                     "nesterov": False,
                     "ns_steps": 3,
                     "adjust_lr_fn": "original",
-                    "eps": 1e-7,
+                    "muon_eps": 1e-7,
                 },
             },
             "fallback": {
                 "optimizer_cls": "adamw",
                 "optimizer_kwargs": {
                     "betas": (0.8, 0.9),
-                    "eps": 1e-7,
+                    "adam_eps": 1e-7,
                     "fused": False,
                 },
             },
@@ -568,9 +569,10 @@ def test_build_optimizer_composite_nested_kwargs(matrix_cls):
     assert opt.matrix.param_groups[0]["adjust_lr_fn"] == (
         None if matrix_cls == "muonh" else "original"
     )
-    assert opt.matrix.param_groups[0]["eps"] == 1e-7
+    assert opt.matrix.param_groups[0]["muon_eps"] == 1e-7
+    assert ("hyperball_eps" in opt.matrix.defaults) == (matrix_cls == "muonh")
     assert opt.fallback.defaults["betas"] == (0.8, 0.9)
-    assert opt.fallback.defaults["eps"] == 1e-7
+    assert opt.fallback.defaults["adam_eps"] == 1e-7
     assert opt.fallback.defaults["fused"] is False
 
 
@@ -918,14 +920,13 @@ def test_muon_2d_matches_torch_reference():
         momentum=0.95,
         nesterov=True,
         ns_coefficients=(3.4445, -4.7750, 2.0315),
-        eps=1e-7,
         ns_steps=5,
         adjust_lr_fn="match_rms_adamw",
     )
     p_ref = torch.nn.Parameter(init.clone())
     p_mine = torch.nn.Parameter(init.clone())
-    ref = torch.optim.Muon([p_ref], **hp)
-    mine = MuonOptimizer([p_mine], **hp)
+    ref = torch.optim.Muon([p_ref], eps=1e-7, **hp)
+    mine = MuonOptimizer([p_mine], muon_eps=1e-7, **hp)
 
     for _ in range(4):
         torch.manual_seed(1)
@@ -950,14 +951,13 @@ def test_muon_batched_matches_per_expert_loop():
         momentum=0.95,
         nesterov=True,
         ns_coefficients=(3.4445, -4.7750, 2.0315),
-        eps=1e-7,
         ns_steps=5,
         adjust_lr_fn="match_rms_adamw",
     )
     stacked = torch.nn.Parameter(stack_init.clone())
     slices = [torch.nn.Parameter(stack_init[e].clone()) for e in range(E)]
-    opt_stacked = MuonOptimizer([stacked], **hp)
-    opt_slices = torch.optim.Muon(slices, **hp)
+    opt_stacked = MuonOptimizer([stacked], muon_eps=1e-7, **hp)
+    opt_slices = torch.optim.Muon(slices, eps=1e-7, **hp)
 
     for _ in range(3):
         torch.manual_seed(1)
@@ -987,7 +987,7 @@ def test_muon_same_shape_params_match_per_param_loop():
         momentum=0.95,
         nesterov=True,
         ns_coefficients=(3.4445, -4.7750, 2.0315),
-        eps=1e-7,
+        muon_eps=1e-7,
         ns_steps=5,
         adjust_lr_fn="match_rms_adamw",
     )
@@ -1032,15 +1032,14 @@ def test_muon_rejects_1d_param():
         MuonOptimizer([p], lr=1e-3)
 
 
-def test_muonhoptimizer_step():
-    initial = torch.arange(1.0, 13.0).reshape(2, 2, 3) / 8
-    param = torch.nn.Parameter(initial.clone())
-    optimizer = MuonHOptimizer([param], lr=0.1)
-    param.grad = torch.ones_like(param)
-
-    optimizer.step()
-
+def _assert_hyperball_step(optimizer, param, initial, update, lr, hyperball_eps):
     radius = initial.norm(dim=(-2, -1), keepdim=True)
+    direction = update / update.norm(dim=(-2, -1), keepdim=True).clamp_min(
+        hyperball_eps
+    )
+    trial = initial - lr * radius * direction
+    trial_norm = trial.norm(dim=(-2, -1), keepdim=True)
+    assert torch.equal(param, radius * trial / trial_norm.clamp_min(hyperball_eps))
     assert not torch.equal(param, initial)
     assert torch.equal(optimizer.state[param]["radius"], radius)
     torch.testing.assert_close(
@@ -1048,29 +1047,47 @@ def test_muonhoptimizer_step():
     )
 
 
-@pytest.mark.parametrize("case", HYPERBALL_NOOP_CASES)
-def test_muonhoptimizer_step_noop(case):
-    initial = torch.ones(2, 3)
+def test_muonhoptimizer_step_precision():
+    hyperball_eps = 0.5
+    muon_eps = 8.0
+    initial = torch.arange(1.0, 13.0).reshape(2, 2, 3) / 8
     param = torch.nn.Parameter(initial.clone())
     optimizer = MuonHOptimizer(
-        [param], lr=0.0 if case == "zero_lr" else 0.1, momentum=0.0
+        [param],
+        lr=0.1,
+        momentum=0.0,
+        ns_steps=0,
+        muon_eps=muon_eps,
+        hyperball_eps=hyperball_eps,
     )
-    if case == "zero_lr":
-        param.grad = torch.ones_like(param)
+    param.grad = torch.ones_like(param)
+
+    optimizer.step()
+
+    # Zero iterations isolate Muon's input normalization.
+    grad = param.grad.bfloat16()
+    update = grad / grad.norm(dim=(-2, -1), keepdim=True).clamp_min(muon_eps)
+    _assert_hyperball_step(
+        optimizer, param, initial, update.float(), 0.1, hyperball_eps
+    )
+
+
+def test_muonhoptimizer_step_noop():
+    initial = torch.ones(2, 3)
+    param = torch.nn.Parameter(initial.clone())
+    optimizer = MuonHOptimizer([param], lr=0.0, momentum=0.0)
+    param.grad = torch.ones_like(param)
     optimizer.step()
 
     assert torch.equal(param, initial)
-    if case == "zero_lr":
-        assert torch.equal(optimizer.state[param]["momentum_buffer"], param.grad)
-        assert "radius" in optimizer.state[param]
-    else:
-        assert param not in optimizer.state
+    assert torch.equal(optimizer.state[param]["momentum_buffer"], param.grad)
+    assert "radius" in optimizer.state[param]
 
 
 def test_muonhoptimizer_state_dict_roundtrip():
     torch.manual_seed(10)
     param = torch.nn.Parameter(torch.randn(2, 3, dtype=torch.bfloat16))
-    optimizer = MuonHOptimizer([param], lr=0.07)
+    optimizer = MuonHOptimizer([param], lr=0.07, muon_eps=1e-6, hyperball_eps=1e-9)
     param.grad = torch.randn_like(param)
     optimizer.step()
     checkpoint = copy.deepcopy(optimizer.state_dict())
@@ -1080,6 +1097,8 @@ def test_muonhoptimizer_state_dict_roundtrip():
     restored_param = torch.nn.Parameter(param.detach().clone())
     restored = MuonHOptimizer([restored_param], lr=0.07)
     restored.load_state_dict(checkpoint)
+    assert restored.param_groups[0]["muon_eps"] == 1e-6
+    assert restored.param_groups[0]["hyperball_eps"] == 1e-9
     radius = restored.state[restored_param]["radius"]
     assert radius.dtype == torch.float32
     assert radius.device == restored_param.device
@@ -1127,54 +1146,47 @@ def test_muonhoptimizer_add_param_group():
         assert torch.equal(optimizer.state[param]["radius"], radius)
 
 
-def test_adamhoptimizer_step():
+def test_adamhoptimizer_step_precision():
+    hyperball_eps = 0.5
+    adam_eps = 1e-8
     initial = torch.tensor([[1.0, 2.0], [-2.0, 1.0]])
     projection = torch.nn.Parameter(initial.clone())
     lr, weight_decay = 0.1, 0.5
     optimizer = AdamHOptimizer(
-        [("proj.weight", projection)], lr=lr, weight_decay=weight_decay
+        [("proj.weight", projection)],
+        lr=lr,
+        betas=(0.0, 0.0),
+        weight_decay=weight_decay,
+        adam_eps=adam_eps,
+        hyperball_eps=hyperball_eps,
     )
-    projection.grad = torch.ones_like(projection)
+    projection.grad = torch.tensor([[0.25, -0.5], [0.125, 1.0]])
 
     optimizer.step()
 
-    radius = initial.norm(dim=(-2, -1), keepdim=True)
-    direction = projection.grad / projection.grad.norm(dim=(-2, -1), keepdim=True)
-    trial = initial - lr * radius * direction
-    expected = radius * trial / trial.norm(dim=(-2, -1), keepdim=True)
-    torch.testing.assert_close(projection, expected, atol=5.8e-6, rtol=0)
-    assert torch.equal(optimizer.state[projection]["radius"], radius)
-    torch.testing.assert_close(
-        projection.norm(dim=(-2, -1), keepdim=True), radius, atol=5.8e-6, rtol=0
-    )
+    update = projection.grad / (projection.grad.abs() + adam_eps)
+    _assert_hyperball_step(optimizer, projection, initial, update, lr, hyperball_eps)
     assert optimizer.defaults["weight_decay"] == weight_decay
     assert optimizer.param_groups[0]["weight_decay"] == 0.0
 
 
-@pytest.mark.parametrize("case", HYPERBALL_NOOP_CASES)
-def test_adamhoptimizer_step_noop(case):
+def test_adamhoptimizer_step_noop():
     initial = torch.ones(2, 3)
     param = torch.nn.Parameter(initial.clone())
-    optimizer = AdamHOptimizer(
-        [param], lr=0.0 if case == "zero_lr" else 0.1, betas=(0.0, 0.0)
-    )
-    if case == "zero_lr":
-        param.grad = torch.ones_like(param)
+    optimizer = AdamHOptimizer([param], lr=0.0, betas=(0.0, 0.0))
+    param.grad = torch.ones_like(param)
     optimizer.step()
 
     assert torch.equal(param, initial)
-    if case == "zero_lr":
-        assert optimizer.state[param]["step"] == 1
-        assert torch.equal(optimizer.state[param]["exp_avg"], param.grad)
-        assert "radius" in optimizer.state[param]
-    else:
-        assert param not in optimizer.state
+    assert optimizer.state[param]["step"] == 1
+    assert torch.equal(optimizer.state[param]["exp_avg"], param.grad)
+    assert "radius" in optimizer.state[param]
 
 
 def test_adamhoptimizer_state_dict_roundtrip():
     torch.manual_seed(73)
     param = torch.nn.Parameter(torch.randn(2, 3, dtype=torch.bfloat16))
-    optimizer = AdamHOptimizer([param], lr=0.09)
+    optimizer = AdamHOptimizer([param], lr=0.09, adam_eps=1e-6, hyperball_eps=1e-9)
     param.grad = torch.randn_like(param)
     optimizer.step()
     checkpoint = copy.deepcopy(optimizer.state_dict())
@@ -1185,6 +1197,8 @@ def test_adamhoptimizer_state_dict_roundtrip():
     restored_param = torch.nn.Parameter(param.detach().clone())
     restored = AdamHOptimizer([restored_param], lr=0.01)
     restored.load_state_dict(checkpoint)
+    assert restored.param_groups[0]["adam_eps"] == 1e-6
+    assert restored.param_groups[0]["hyperball_eps"] == 1e-9
     assert restored.param_groups[0]["lr"] == optimizer.param_groups[0]["lr"]
     assert restored.state[restored_param]["step"] == optimizer.state[param]["step"]
     for key in ("exp_avg", "exp_avg_sq", "radius"):

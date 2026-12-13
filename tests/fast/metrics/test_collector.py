@@ -261,7 +261,7 @@ def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_
         [],
         lr=0.5,
         matrix_cls="adamw",
-        matrix_kwargs={"betas": (0.5, 0.5), "eps": 0.5},
+        matrix_kwargs={"betas": (0.5, 0.5), "adam_eps": 0.5},
     )
     scheduler = ConstantLRScheduler(optimizer, warmup_steps=8, max_lr=1.0)
     scaler = torch.amp.GradScaler(weight.device.type, init_scale=4.0)

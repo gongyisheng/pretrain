@@ -255,7 +255,7 @@ def test_compute_effective_lr_precision():
                 "params": [("_orig_mod.first", first)],
                 "lr": 0.2,
                 "betas": (0.9, 0.5),
-                "eps": 0.1,
+                "adam_eps": 0.1,
                 "amsgrad": True,
             },
         ],
@@ -267,7 +267,7 @@ def test_compute_effective_lr_precision():
                 ],
                 "lr": 0.4,
                 "betas": (0.9, 0.75),
-                "eps": 0.2,
+                "adam_eps": 0.2,
             },
         ],
         lr=0.2,
@@ -303,18 +303,23 @@ def test_compute_effective_lr_precision():
             "eff_lr_adam": total_rms,
         }
     )
+
+
+@pytest.mark.parametrize("matrix_cls", ["adamw", "adamc", "adamh"])
+def test_compute_effective_lr_anonymous(matrix_cls):
     active = torch.nn.Parameter(torch.zeros(1, 1))
     skipped = torch.nn.Parameter(torch.zeros(1, 1))
     later = torch.nn.Parameter(torch.zeros(1, 1))
     anonymous = CompositeOptimizer(
-        [{"params": [active, skipped, later], "lr": 0.4, "eps": 0.0}],
+        [{"params": [active, skipped, later]}],
         [],
         lr=0.4,
-        matrix_cls="adamw",
+        matrix_cls=matrix_cls,
+        matrix_kwargs={"adam_eps": 0.5},
         fallback_cls="adamw",
     )
-    active.grad = torch.tensor([[2.0]])
-    later.grad = torch.tensor([[4.0]])
+    active.grad = torch.tensor([[1.5]])
+    later.grad = torch.tensor([[3.5]])
     anonymous.step()
     assert metric_utils.compute_effective_lr(anonymous) == pytest.approx(
         {
@@ -404,7 +409,7 @@ def test_compute_effective_lr_hybrid():
         matrix_cls="muonh",
         matrix_kwargs={"momentum": 0.5},
         fallback_cls="adamw",
-        fallback_kwargs={"eps": 0.25},
+        fallback_kwargs={"adam_eps": 0.25},
     )
     for group in optimizer.param_groups:
         for param in group["params"]:

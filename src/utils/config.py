@@ -626,9 +626,10 @@ class OptimizerConfig:
 
     def _post_init_adam(self, adam_cls: str, kwargs: dict) -> None:
         kwargs.setdefault("betas", (0.9, 0.99))
-        kwargs.setdefault("eps", 1e-8)
+        kwargs.setdefault("adam_eps", 1e-8)
         kwargs.setdefault("weight_decay", 0.1)
         if adam_cls == "adamh":
+            kwargs.setdefault("hyperball_eps", 1e-10)
             kwargs["fused"] = False
         else:
             kwargs.setdefault("fused", True)
@@ -643,9 +644,10 @@ class OptimizerConfig:
         kwargs.setdefault("nesterov", True)
         # Rescale Muon's update RMS to AdamW's so both halves share one lr.
         kwargs.setdefault("adjust_lr_fn", "match_rms_adamw")
-        kwargs.setdefault("eps", 1e-8)
+        kwargs.setdefault("muon_eps", 1e-8)
         kwargs.setdefault("weight_decay", 0.1)
         if muon_cls == "muonh":
+            kwargs.setdefault("hyperball_eps", 1e-10)
             kwargs["adjust_lr_fn"] = None
 
     def __post_init__(self):

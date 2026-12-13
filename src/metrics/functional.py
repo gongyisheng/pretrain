@@ -251,7 +251,7 @@ def compute_effective_lr(optimizer: CompositeOptimizer) -> dict[str, float]:
                     rates = variance.to(
                         torch.promote_types(variance.dtype, torch.float32), copy=True
                     )
-                    rates.sqrt_().div_(correction**0.5).add_(group["eps"])
+                    rates.sqrt_().div_(correction**0.5).add_(group["adam_eps"])
                     torch.div(lr, rates, out=rates)
                 elif family == "muon":
                     momentum = group["momentum"]
