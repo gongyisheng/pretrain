@@ -208,9 +208,7 @@ def compute_variance_norm(optimizer: CompositeOptimizer) -> float | None:
     return _aggregate_state_norm(optimizer, key="exp_avg_sq")
 
 
-@torch.no_grad()
-def compute_effective_lr(optimizer: CompositeOptimizer) -> dict[str, float]:
-    """Return RMS effective LRs, using the median expert RMS for stacked weights."""
+def _optimizer_groups(optimizer: CompositeOptimizer) -> dict:
     groups_by_family = {}
     for child in (optimizer.matrix, optimizer.fallback):
         if isinstance(child, torch.optim.Adam):
@@ -224,34 +222,106 @@ def compute_effective_lr(optimizer: CompositeOptimizer) -> dict[str, float]:
         groups_by_family.setdefault(family, []).extend(
             (child, group) for group in child.param_groups
         )
+    return groups_by_family
+
+
+def _active_parameters(child, group: dict, family: str, group_idx: int):
+    names = group.get("param_names")
+    for param_idx, param in enumerate(group["params"]):
+        state = child.state.get(param)
+        if param.grad is None or not state or not param.numel():
+            continue
+        name = (
+            names[param_idx].removeprefix("_orig_mod.")
+            if names is not None
+            else f"{family}/group_{group_idx}/param_{param_idx}"
+        )
+        yield name, param, state
+
+
+def _adam_rms(group: dict, state: dict) -> torch.Tensor:
+    variance = state.get("max_exp_avg_sq") if group["amsgrad"] else None
+    if variance is None:
+        variance = state["exp_avg_sq"]
+    step = state["step"]
+    if isinstance(step, torch.Tensor):
+        step = step.item() if step.is_cpu else step.double()
+    correction = 1 - group["betas"][1] ** step
+    rms = variance.to(torch.promote_types(variance.dtype, torch.float32), copy=True)
+    return rms.sqrt_().div_(correction**0.5)
+
+
+@torch.no_grad()
+def compute_eps_bound_ratios(optimizer: CompositeOptimizer) -> dict[str, float]:
+    """Fraction of positive denominators strictly below epsilon, before clamping."""
+    keys = []
+    counts = []
+
+    def record(metric, name, values, eps):
+        positive = values > 0
+        keys.append((metric, name))
+        counts.extend(((positive & (values < eps)).sum(), positive.sum()))
+
+    for family, groups in _optimizer_groups(optimizer).items():
+        if family == "lion":
+            continue
+        for group_idx, (child, group) in enumerate(groups):
+            hyperball_norms = getattr(child, "hyperball_norms", None)
+            for name, param, state in _active_parameters(
+                child, group, family, group_idx
+            ):
+                if family == "adam":
+                    record("adam", name, _adam_rms(group, state), group["adam_eps"])
+                else:
+                    update = state["momentum_buffer"]
+                    if group["nesterov"]:
+                        update = torch.lerp(param.grad, update, group["momentum"])
+                    # Match the input precision used by Newton-Schulz.
+                    norms = update.bfloat16().norm(dim=(-2, -1))
+                    record("muon", name, norms, group["muon_eps"])
+
+                if hyperball_norms is not None and param in hyperball_norms:
+                    direction_norm, unprojected_norm = hyperball_norms[param]
+                    eps = group["hyperball_eps"]
+                    record("hyperball_direction", name, direction_norm, eps)
+                    record("hyperball_projection", name, unprojected_norm, eps)
+
+    if not counts:
+        return {}
+    # Transfer all counts once and weight global ratios by eligible values.
+    metrics = {}
+    totals = {}
+    pairs = torch.stack(counts).view(-1, 2).tolist()
+    for (metric, name), (hits, eligible) in zip(keys, pairs, strict=True):
+        if not eligible:
+            continue
+        key = f"{metric}_eps_bound_ratio"
+        metrics[f"{key}/{name}"] = hits / eligible
+        total_hits, total_eligible = totals.get(key, (0, 0))
+        totals[key] = total_hits + hits, total_eligible + eligible
+    for key, (hits, eligible) in totals.items():
+        metrics[key] = hits / eligible
+    return metrics
+
+
+@torch.no_grad()
+def compute_effective_lr(optimizer: CompositeOptimizer) -> dict[str, float]:
+    """Return RMS effective LRs, using the median expert RMS for stacked weights."""
 
     metrics = {}
-    for family, groups in groups_by_family.items():
+    for family, groups in _optimizer_groups(optimizer).items():
         named_sizes = []
         tensor_norms = []
         squared_norms = []
         count = 0
         for group_idx, (child, group) in enumerate(groups):
             lr = group["lr"]
-            param_names = group.get("param_names")
-            for param_idx, param in enumerate(group["params"]):
-                state = child.state.get(param)
+            for name, param, state in _active_parameters(
+                child, group, family, group_idx
+            ):
                 size = param.numel()
-                if param.grad is None or not state or size == 0:
-                    continue
-
                 if family == "adam":
-                    variance = state.get("max_exp_avg_sq") if group["amsgrad"] else None
-                    if variance is None:
-                        variance = state["exp_avg_sq"]
-                    step = state["step"]
-                    if isinstance(step, torch.Tensor):
-                        step = step.item() if step.is_cpu else step.double()
-                    correction = 1 - group["betas"][1] ** step
-                    rates = variance.to(
-                        torch.promote_types(variance.dtype, torch.float32), copy=True
-                    )
-                    rates.sqrt_().div_(correction**0.5).add_(group["adam_eps"])
+                    rates = _adam_rms(group, state).add_(group["adam_eps"])
                     torch.div(lr, rates, out=rates)
                 elif family == "muon":
                     momentum = group["momentum"]
@@ -289,11 +359,6 @@ def compute_effective_lr(optimizer: CompositeOptimizer) -> dict[str, float]:
                     norm = torch.linalg.vector_norm(rates, dtype=torch.float64)
                     rate_count = rates.numel()
                     squared_norm = norm.square()
-                name = (
-                    param_names[param_idx].removeprefix("_orig_mod.")
-                    if param_names is not None
-                    else f"{family}/group_{group_idx}/param_{param_idx}"
-                )
                 named_sizes.append((name, rate_count))
                 tensor_norms.append(norm)
                 squared_norms.append(squared_norm * coordinates_per_rate)

@@ -82,7 +82,7 @@ def _linear_setup():
 
 def _do_step(tracker, model, opt, scaler, step, loss=2.0, grad_norm=0.5):
     """Run one tracker step (snapshot → optimizer step → on_train_step)."""
-    tracker.snapshot_pre_step(model, step, scaler)
+    tracker.snapshot_pre_step(model, step, scaler, opt)
     opt.step()
     tracker.on_train_step(
         step=step,
@@ -226,9 +226,9 @@ def test_step_norms_gated_off_non_log_steps():
     model, opt, scaler = _linear_setup()
     tracker.train_begin()
     for s in range(9):  # steps 0..8: (s+1)%10 != 0
-        tracker.snapshot_pre_step(model, s, scaler)
+        tracker.snapshot_pre_step(model, s, scaler, opt)
         assert tracker._param_snapshot is None
-    tracker.snapshot_pre_step(model, 9, scaler)  # (9+1)%10 == 0
+    tracker.snapshot_pre_step(model, 9, scaler, opt)  # (9+1)%10 == 0
     assert tracker._param_snapshot is not None
 
 
@@ -243,13 +243,68 @@ def test_step_norms_absent_when_disabled():
     assert "optim/momentum_norm" not in d
 
 
+@pytest.mark.parametrize("matrix_cls", ["adamh", "muonh"])
+def test_metrics_collector_log_train_eps_bound_ratios(matrix_cls):
+    tracker, cfg = _tracker(
+        _cfg(log_every=2, log_optimizer_step_norms=False, log_effective_lr=False)
+    )
+    model = torch.nn.Module()
+    model.experts = torch.nn.Parameter(
+        torch.tensor([2.0, 0.25, 0.5, 0.0]).view(4, 1, 1)
+    )
+    model.bias = torch.nn.Parameter(torch.ones(5))
+    options = (
+        {"betas": (0.0, 0.0), "adam_eps": 1.0}
+        if matrix_cls == "adamh"
+        else {"momentum": 0.0, "ns_steps": 0, "muon_eps": 2.0}
+    )
+    optimizer = CompositeOptimizer(
+        [{"params": [("experts", model.experts)]}],
+        [{"params": [("bias", model.bias)]}],
+        lr=0.5,
+        matrix_cls=matrix_cls,
+        matrix_kwargs={**options, "hyperball_eps": 0.5},
+        fallback_kwargs={"betas": (0.0, 0.0), "adam_eps": 0.25},
+    )
+    scaler = torch.amp.GradScaler(enabled=False)
+    tracker.train_begin()
+    _do_step(tracker, model, optimizer, scaler, step=0)
+    assert tracker.log_train(1, model, optimizer) is None
+
+    model.experts.grad = torch.tensor([0.5, 1.0, 3.0, 0.0]).view_as(model.experts)
+    model.bias.grad = torch.tensor([0.0, 0.125, 0.25, 0.5, 0.0625])
+    _do_step(tracker, model, optimizer, scaler, step=1)
+    metrics = tracker.log_train(2, model, optimizer)
+    # Clamp the first direction norm and the second and third unprojected norms.
+    expected = {
+        "optim/adam_eps_bound_ratio/bias": 0.5,
+        "optim/hyperball_direction_eps_bound_ratio": 1 / 3,
+        "optim/hyperball_direction_eps_bound_ratio/experts": 1 / 3,
+        "optim/hyperball_projection_eps_bound_ratio": 2 / 3,
+        "optim/hyperball_projection_eps_bound_ratio/experts": 2 / 3,
+    }
+    if matrix_cls == "adamh":
+        expected["optim/adam_eps_bound_ratio/experts"] = 1 / 3
+        expected["optim/adam_eps_bound_ratio"] = 3 / 7
+    else:
+        expected["optim/adam_eps_bound_ratio"] = 0.5
+        expected["optim/muon_eps_bound_ratio"] = 2 / 3
+        expected["optim/muon_eps_bound_ratio/experts"] = 2 / 3
+    assert {k: v for k, v in metrics.items() if "eps_bound_ratio" in k} == expected
+
+    cfg.logging.log_optimizer_eps_bound_ratios = False
+    _do_step(tracker, model, optimizer, scaler, step=3)
+    assert not any(
+        "eps_bound_ratio" in k for k in tracker.log_train(4, model, optimizer)
+    )
+
+
 @pytest.mark.parametrize("log_effective_lr", [True, False])
 @pytest.mark.parametrize("log_angular_lr", [True, False])
 def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_lr):
     tracker, _ = _tracker(
         _cfg(
             log_every=2,
-            log_optimizer_step_norms=False,
             log_effective_lr=log_effective_lr,
             log_angular_lr=log_angular_lr,
         )
@@ -270,7 +325,7 @@ def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_
         gradient = 1.5 if step < 3 else math.inf
         scaler.scale(weight.sum() * gradient).backward()
         scaler.unscale_(optimizer)
-        tracker.snapshot_pre_step(model, step, scaler)
+        tracker.snapshot_pre_step(model, step, scaler, optimizer)
         scaler.step(optimizer)
         scaler.update()
         tracker.on_train_step(step, 1.0, gradient, model, optimizer, scaler)
@@ -279,6 +334,11 @@ def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_
         scheduler.step()
 
     assert [step for step, _ in tracker.logger.logs] == [2, 4]
+    for key in ("optim/param_step_norm", "optim/momentum_norm", "optim/variance_norm"):
+        assert key in tracker.logger.logs[0][1]
+        assert key not in tracker.logger.logs[1][1]
+    assert tracker.logger.logs[0][1]["optim/adam_eps_bound_ratio"] == 0.0
+    assert "optim/adam_eps_bound_ratio" not in tracker.logger.logs[1][1]
     # Step 2 applied lr=1/8, with sqrt(v_hat)=1.5. AMP skipped step 4.
     if log_effective_lr:
         assert tracker.logger.logs[0][1]["lr/eff_lr/adam/group_0/param_0"] == 0.0625
@@ -321,7 +381,7 @@ def test_metrics_collector_log_train_angular_lr(step_norms, angular_lr):
         elif name != "grad_free" and param.requires_grad:
             param.grad = torch.zeros_like(param)
 
-    tracker.snapshot_pre_step(model, step=0, scaler=scaler)
+    tracker.snapshot_pre_step(model, step=0, scaler=scaler, optimizer=optimizer)
     optimizer.step()
     tracker.on_train_step(0, 1.0, 0.0, model, optimizer, scaler)
     metrics = tracker.log_train(step=1, model=model, optimizer=optimizer)
@@ -554,7 +614,7 @@ def _moe_blocks(model):
 def _moe_on_step(tracker, model, opt, step):
     """Drive one tracker step for an MoE model (no grads needed)."""
     scaler = torch.amp.GradScaler(enabled=False)
-    tracker.snapshot_pre_step(model, step, scaler)
+    tracker.snapshot_pre_step(model, step, scaler, opt)
     tracker.on_train_step(
         step=step,
         loss=2.0,

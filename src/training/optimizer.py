@@ -92,20 +92,26 @@ def _hyperball_step(
     radius: torch.Tensor,
     lr: float,
     hyperball_eps: float,
+    hyperball_norms: dict | None,
 ) -> None:
     direction = direction.to(dtype=radius.dtype)
     direction_norm = direction.norm(dim=(-2, -1), keepdim=True)
     direction = direction / direction_norm.clamp_min(hyperball_eps)
-    trial = param.to(dtype=radius.dtype) - lr * radius * direction
-    trial_norm = trial.norm(dim=(-2, -1), keepdim=True)
-    projected = radius * trial / trial_norm.clamp_min(hyperball_eps)
-    param.copy_(torch.where((direction_norm > 0) & (trial_norm > 0), projected, param))
+    unprojected = param.to(dtype=radius.dtype) - lr * radius * direction
+    unprojected_norm = unprojected.norm(dim=(-2, -1), keepdim=True)
+    if hyperball_norms is not None:
+        hyperball_norms[param] = direction_norm, unprojected_norm
+    projected = radius * unprojected / unprojected_norm.clamp_min(hyperball_eps)
+    param.copy_(
+        torch.where((direction_norm > 0) & (unprojected_norm > 0), projected, param)
+    )
 
 
 class AdamHOptimizer(torch.optim.Adam):
     """Adam on fixed Frobenius spheres. https://arxiv.org/abs/2606.16899"""
 
     selects_matrix = staticmethod(is_hidden_matrix)
+    hyperball_norms: dict | None = None
 
     def __init__(
         self,
@@ -184,7 +190,12 @@ class AdamHOptimizer(torch.optim.Adam):
                 denom.add_(adam_eps)
                 direction = exp_avg.div(denom).div_(1 - beta1**step)
                 _hyperball_step(
-                    param, direction, state["radius"], lr, group["hyperball_eps"]
+                    param,
+                    direction,
+                    state["radius"],
+                    lr,
+                    group["hyperball_eps"],
+                    self.hyperball_norms,
                 )
         return loss
 
@@ -479,6 +490,8 @@ class MuonCOptimizer(MuonOptimizer):
 class MuonHOptimizer(MuonOptimizer):
     """Muon on fixed Frobenius spheres. https://arxiv.org/abs/2606.16899"""
 
+    hyperball_norms: dict | None = None
+
     def __init__(
         self,
         params,
@@ -567,6 +580,7 @@ class MuonHOptimizer(MuonOptimizer):
                         self.state[p]["radius"],
                         lr,
                         group["hyperball_eps"],
+                        self.hyperball_norms,
                     )
         return loss
 

@@ -702,6 +702,7 @@ class LoggingConfig:
     log_activation_norms: bool = True
     log_weight_svd_metrics: bool = True
     log_optimizer_step_norms: bool = True
+    log_optimizer_eps_bound_ratios: bool = True
     log_quant_metrics: bool = True
     log_effective_lr: bool = True
     log_angular_lr: bool = True

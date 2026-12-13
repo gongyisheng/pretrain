@@ -245,6 +245,43 @@ def test_compute_angular_lr_precision():
     assert metric_utils.compute_angular_lr(torch.nn.ParameterList(), []) == {}
 
 
+@pytest.mark.parametrize("nesterov", [False, True])
+def test_compute_eps_bound_ratios_precision(nesterov):
+    experts = torch.nn.Parameter(torch.ones(6, 1, 1))
+    bias = torch.nn.Parameter(torch.ones(4))
+    inactive = torch.nn.Parameter(torch.ones(2))
+    optimizer = CompositeOptimizer(
+        [{"params": [("_orig_mod.experts", experts)]}],
+        [{"params": [("bias", bias), ("inactive", inactive)]}],
+        lr=0.1,
+        matrix_cls="muonw",
+        matrix_kwargs={"momentum": 0.5, "nesterov": nesterov, "muon_eps": 0.75},
+        fallback_kwargs={"betas": (0.0, 0.75), "adam_eps": 0.5, "amsgrad": True},
+    )
+    assert metric_utils.compute_eps_bound_ratios(optimizer) == {}
+    experts.grad = torch.tensor([0.0, 0.5, 1.0, 1.25, 1.75, 0.999]).view_as(experts)
+    bias.grad = torch.tensor([0.0, 0.25, 0.5, 0.6875])
+    inactive.grad = torch.zeros_like(inactive)
+    optimizer.step()
+
+    # Nesterov scales by 0.75, rounding the last input to the BF16 threshold.
+    muon_ratio = 1 / 5 if nesterov else 4 / 5
+    assert metric_utils.compute_eps_bound_ratios(optimizer) == {
+        "adam_eps_bound_ratio": 1 / 3,
+        "adam_eps_bound_ratio/bias": 1 / 3,
+        "muon_eps_bound_ratio": muon_ratio,
+        "muon_eps_bound_ratio/experts": muon_ratio,
+    }
+    experts.grad = None
+    bias.grad.zero_()
+    optimizer.step()
+    # Only AMSGrad's maximum keeps the last element above epsilon.
+    assert metric_utils.compute_eps_bound_ratios(optimizer) == {
+        "adam_eps_bound_ratio": 2 / 3,
+        "adam_eps_bound_ratio/bias": 2 / 3,
+    }
+
+
 def test_compute_effective_lr_precision():
     first = torch.nn.Parameter(torch.zeros(2, 1, 2))
     second = torch.nn.Parameter(torch.zeros(3))

@@ -1037,9 +1037,10 @@ def _assert_hyperball_step(optimizer, param, initial, update, lr, hyperball_eps)
     direction = update / update.norm(dim=(-2, -1), keepdim=True).clamp_min(
         hyperball_eps
     )
-    trial = initial - lr * radius * direction
-    trial_norm = trial.norm(dim=(-2, -1), keepdim=True)
-    assert torch.equal(param, radius * trial / trial_norm.clamp_min(hyperball_eps))
+    unprojected = initial - lr * radius * direction
+    unprojected_norm = unprojected.norm(dim=(-2, -1), keepdim=True)
+    projected = radius * unprojected / unprojected_norm.clamp_min(hyperball_eps)
+    assert torch.equal(param, projected)
     assert not torch.equal(param, initial)
     assert torch.equal(optimizer.state[param]["radius"], radius)
     torch.testing.assert_close(

@@ -13,7 +13,7 @@ from src.metrics.quant import (
     reset_quantization_stats,
     set_quantization_monitoring_status,
 )
-from src.training.optimizer import CompositeOptimizer
+from src.training.optimizer import AdamHOptimizer, CompositeOptimizer, MuonHOptimizer
 from src.utils.config import TrainConfig
 from src.utils.tracking_utils import WandbLogger
 
@@ -73,6 +73,7 @@ class MetricsCollector:
         self._loss_scale = 1.0
         self._last_aux_loss: float | None = None
         self._param_snapshot: list[torch.Tensor] | None = None
+        self._eps_bound_ratios: dict[str, float] = {}
         self._effective_lr: dict[str, float] = {}
         self._angular_lr: dict[str, float] = {}
         self._scale_before = 1.0
@@ -130,6 +131,7 @@ class MetricsCollector:
         """
         self._t_last_log = time.time()
         self._tokens_since_log = 0
+        self._eps_bound_ratios.clear()
         self._effective_lr.clear()
         self._angular_lr.clear()
         self._param_step_norm = None
@@ -138,12 +140,19 @@ class MetricsCollector:
         self._moe_expert_load = None
 
     def snapshot_pre_step(
-        self, model: torch.nn.Module, step: int, scaler: torch.amp.GradScaler
+        self,
+        model: torch.nn.Module,
+        step: int,
+        scaler: torch.amp.GradScaler,
+        optimizer: CompositeOptimizer,
     ) -> None:
         logging = self.config.logging
-        if (step + 1) % logging.log_every == 0 and (
-            logging.log_optimizer_step_norms or logging.log_angular_lr
-        ):
+        is_log_step = (step + 1) % logging.log_every == 0
+        if isinstance(optimizer.matrix, (AdamHOptimizer, MuonHOptimizer)):
+            optimizer.matrix.hyperball_norms = (
+                {} if is_log_step and logging.log_optimizer_eps_bound_ratios else None
+            )
+        if is_log_step and (logging.log_optimizer_step_norms or logging.log_angular_lr):
             self._param_snapshot = metric_utils.snapshot_params(model)
         else:
             self._param_snapshot = None
@@ -191,17 +200,24 @@ class MetricsCollector:
         logging = self.config.logging
         snapshot = self._param_snapshot
         self._param_snapshot = None
+        self._param_step_norm = None
+        self._momentum_norm = None
+        self._variance_norm = None
+        self._effective_lr.clear()
+        self._angular_lr.clear()
+        self._eps_bound_ratios.clear()
+
+        log_step = not step_skipped and (step + 1) % logging.log_every == 0
+        if not log_step:
+            return
         if logging.log_optimizer_step_norms and snapshot is not None:
             self._param_step_norm = metric_utils.compute_param_step_norm(
                 model, snapshot
             )
             self._momentum_norm = metric_utils.compute_momentum_norm(optimizer)
             self._variance_norm = metric_utils.compute_variance_norm(optimizer)
-
-        self._effective_lr.clear()
-        self._angular_lr.clear()
-        if step_skipped or (step + 1) % logging.log_every != 0:
-            return
+        if logging.log_optimizer_eps_bound_ratios:
+            self._eps_bound_ratios = metric_utils.compute_eps_bound_ratios(optimizer)
         if logging.log_effective_lr:
             self._effective_lr = metric_utils.compute_effective_lr(optimizer)
         if logging.log_angular_lr and snapshot is not None:
@@ -285,6 +301,8 @@ class MetricsCollector:
             d["optim/momentum_norm"] = self._momentum_norm
         if self._variance_norm is not None:
             d["optim/variance_norm"] = self._variance_norm
+        for name, value in self._eps_bound_ratios.items():
+            d[f"optim/{name}"] = value
         if self._effective_lr:
             for name, value in self._effective_lr.items():
                 d[f"lr/{name}"] = value
