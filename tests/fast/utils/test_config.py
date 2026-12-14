@@ -417,6 +417,7 @@ def test_load_config_optimizer_defaults(tmp_path):
     del raw["optimizer"]
     config = load_config(_write_yaml(tmp_path, raw)).optimizer
     assert (config.optimizer_cls, config.lr) == ("composite", 5e-4)
+    assert config == TrainConfig().optimizer
     assert config.optimizer_kwargs == {
         "matrix": {
             "optimizer_cls": "adamw",
@@ -1237,6 +1238,8 @@ def test_optimizer_config_role_defaults(role, optimizer_cls, expected):
         "composite", lr=1e-3, optimizer_kwargs={role: {"optimizer_cls": optimizer_cls}}
     )
     assert config.optimizer_kwargs[role]["optimizer_kwargs"] == expected
+    other_role = "fallback" if role == "matrix" else "matrix"
+    assert config.optimizer_kwargs[other_role]["optimizer_cls"] == "adamw"
     # An explicit value wins.
     for key in expected:
         value = "set"
@@ -1306,13 +1309,11 @@ def test_load_config_composite(tmp_path):
     raw["optimizer"] = {
         "optimizer_cls": "composite",
         "optimizer_kwargs": {
-            "unused_option": True,
             "matrix": {
                 "optimizer_cls": "muonh",
                 "optimizer_kwargs": {"ns_steps": 3, "muon_eps": "1e-6"},
-                "unused_option": True,
             },
-            "fallback": {"optimizer_cls": "lion", "unused_option": True},
+            "fallback": {"optimizer_cls": "lion"},
         },
     }
     path = _write_yaml(tmp_path, raw)
@@ -1363,6 +1364,13 @@ def test_load_config_composite(tmp_path):
 
 
 INVALID_COMPOSITE_KWARGS = [
+    [],
+    {"matrix": []},
+    {"fallback": None},
+    {"unused_option": True},
+    {"embedding": {}},
+    {"matrix": {"unused_option": True}},
+    {"fallback": {"unused_option": True}},
     *[
         {"matrix": {"optimizer_cls": name, "optimizer_kwargs": {"adjust_lr_fn": value}}}
         for name in ("muonw", "muonh")

@@ -669,15 +669,19 @@ class OptimizerConfig:
             min_lr = schedule.setdefault("min_lr", 1e-5)
             if type(min_lr) not in (int, float) or not 0 <= min_lr <= self.lr:
                 raise ValueError("min_lr must be between zero and optimizer.lr")
-        roles = self.optimizer_kwargs if isinstance(self.optimizer_kwargs, dict) else {}
+        roles = self.optimizer_kwargs
+        _check_type("optimizer_kwargs", roles, dict)
+        for role in roles:
+            _check_value("optimizer role", role, ("matrix", "fallback"))
         self.optimizer_kwargs = {}
         for role, registry in (
             ("matrix", MATRIX_OPTIMIZER_REGISTRY),
             ("fallback", FALLBACK_OPTIMIZER_REGISTRY),
         ):
             child = roles.get(role, {})
-            if not isinstance(child, dict):
-                child = {}
+            _check_type(role, child, dict)
+            for key in child:
+                _check_value(f"{role} key", key, ("optimizer_cls", "optimizer_kwargs"))
             name = child.get("optimizer_cls", "adamw")
             try:
                 optimizer_cls = registry[name]
