@@ -1254,6 +1254,28 @@ def test_optimizer_config_role_defaults(role, optimizer_cls, expected):
         assert cfg.optimizer_kwargs[role]["optimizer_kwargs"] == expected_kwargs
 
 
+@pytest.mark.parametrize("matrix_cls", ["adamw-mini", "adamc-mini"])
+def test_optimizer_config_adam_mini_defaults(matrix_cls):
+    matrix = {"optimizer_cls": matrix_cls, "optimizer_kwargs": {"fused": True}}
+    fallback = {"optimizer_cls": "adamw-mini", "optimizer_kwargs": {"fused": True}}
+    roles = OptimizerConfig(
+        optimizer_kwargs={"matrix": matrix, "fallback": fallback}
+    ).optimizer_kwargs
+    assert roles["matrix"]["optimizer_cls"] == matrix_cls
+    assert roles["fallback"]["optimizer_cls"] == "adamw-mini"
+    for child in roles.values():
+        assert child["optimizer_kwargs"] == {
+            "betas": (0.9, 0.99),
+            "adam_eps": 1e-8,
+            "weight_decay": 0.1,
+            "fused": False,
+        }
+    default_roles = OptimizerConfig(
+        optimizer_kwargs={"matrix": matrix}
+    ).optimizer_kwargs
+    assert default_roles["fallback"]["optimizer_cls"] == "adamw"
+
+
 def test_optimizer_config_adamh_matrix_defaults():
     config = OptimizerConfig(
         "composite",

@@ -31,6 +31,8 @@ def _is_hidden_matrix_group(param_group: dict) -> bool:
 class AdamWOptimizer(torch.optim.AdamW):
     """Keep adam_eps for training and eps for PyTorch's AdamW step."""
 
+    family = "adam"
+
     def __init__(
         self,
         params,
@@ -111,6 +113,7 @@ def _hyperball_step(
 class AdamHOptimizer(torch.optim.Adam):
     """Adam on fixed Frobenius spheres. https://arxiv.org/abs/2606.16899"""
 
+    family = "adam"
     selects_matrix = staticmethod(is_hidden_matrix)
     hyperball_norms: dict | None = None
 
@@ -221,6 +224,8 @@ class AdamHOptimizer(torch.optim.Adam):
 class LionOptimizer(torch.optim.Optimizer):
     """Lion sign-momentum optimizer. https://arxiv.org/abs/2302.06675"""
 
+    family = "lion"
+
     def __init__(
         self,
         params,
@@ -322,6 +327,122 @@ def split_heads(tensor: torch.Tensor, layout: HeadLayout | None):
     return heads.split(widths, dim=-2)
 
 
+def broadcast_adam_mini_rows(values: torch.Tensor, layout: HeadLayout):
+    """Broadcast compact head statistics to projection rows, including packed MLA K/V."""
+    widths = [1 if per_head else width for width, per_head in layout]
+    parts = values.split(widths, dim=1)
+    rows = [part.expand(-1, width) for part, (width, _) in zip(parts, layout)]
+    return torch.cat(rows, dim=1).reshape(-1, 1)
+
+
+class AdamWMiniOptimizer(AdamWOptimizer):
+    """Adam-mini (arXiv:2406.16793) shares second moments except for biases."""
+
+    family = "adam-mini"
+
+    def __init__(
+        self,
+        params,
+        lr: float = 1e-3,
+        betas=(0.9, 0.999),
+        adam_eps: float = 1e-8,
+        weight_decay: float = 1e-2,
+        fused: bool = False,
+    ):
+        super().__init__(
+            params,
+            lr=lr,
+            betas=betas,
+            adam_eps=adam_eps,
+            weight_decay=weight_decay,
+            fused=fused,
+        )
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+
+        for group in self.param_groups:
+            lr = group["lr"]
+            beta1, beta2 = group["betas"]
+            names = group.get("param_names")
+            for index, param in enumerate(group["params"]):
+                if param.grad is None:
+                    continue
+                if param.grad.layout != torch.strided:
+                    raise RuntimeError("Adam-mini does not support sparse gradients")
+                dtype = torch.promote_types(param.dtype, torch.float32)
+                grad = param.grad.to(dtype=dtype)
+                name = names[index].lower() if names else ""
+                layout = None
+                if _is_matrix(name, param):
+                    layout = group.get("head_layout")
+                    # Reduce before squaring to avoid a full-size temporary.
+                    squares = torch.linalg.vector_norm(grad, dim=-1, keepdim=True)
+                    squares.square_().div_(grad.size(-1))
+                elif "bias" in name:
+                    squares = grad.square()
+                else:
+                    squares = grad.square().mean()
+                if layout:
+                    parts = split_heads(squares, layout)
+                    squares = torch.cat(
+                        [
+                            part.mean(dim=1, keepdim=True) if per_head else part
+                            for part, (_, per_head) in zip(parts, layout)
+                        ],
+                        dim=1,
+                    ).squeeze(-1)
+
+                state = self.state[param]
+                if not state:
+                    state["step"] = 0
+                    state["exp_avg"] = torch.zeros_like(grad)
+                    state["exp_avg_sq"] = torch.zeros_like(squares)
+                state["step"] += 1
+                step = state["step"]
+                momentum = state["exp_avg"].lerp_(grad, 1 - beta1)
+                variance = state["exp_avg_sq"].lerp_(squares, 1 - beta2)
+                if lr == 0.0:
+                    continue
+                denom = variance.sqrt().div_(math.sqrt(1 - beta2**step))
+                denom.add_(group["adam_eps"])
+                if layout:
+                    denom = broadcast_adam_mini_rows(denom, layout)
+                param.mul_(1 - lr * group["weight_decay"])
+                param.addcdiv_(momentum, denom, value=-lr / (1 - beta1**step))
+        return loss
+
+    def load_state_dict(self, state_dict):
+        super().load_state_dict(state_dict)
+        # Restore the saved step counter and unrounded state tensors.
+        for group, saved_group in zip(self.param_groups, state_dict["param_groups"]):
+            for param, saved_id in zip(group["params"], saved_group["params"]):
+                saved_state = state_dict["state"].get(saved_id, {})
+                if not saved_state:
+                    continue
+                state = self.state[param]
+                state["step"] = int(saved_state["step"])
+                dtype = torch.promote_types(param.dtype, torch.float32)
+                if dtype != param.dtype:
+                    for key in ("exp_avg", "exp_avg_sq"):
+                        state[key] = saved_state[key].to(
+                            device=param.device, dtype=dtype, copy=True
+                        )
+
+
+class AdamCMiniOptimizer(AdamCOptimizer, AdamWMiniOptimizer):
+    """Apply AdamC's decay correction around the Adam-mini update."""
+
+    def add_param_group(self, param_group):
+        super().add_param_group(param_group)
+        param_group.setdefault("use_corrected_weight_decay", True)
+        param_group.setdefault("max_lr", param_group["lr"])
+
+
 def muon_blocks(tensor: torch.Tensor, layout: HeadLayout | None):
     """Pair each view with the matrix dimensions used by Newton-Schulz."""
     for index, block in enumerate(split_heads(tensor, layout)):
@@ -378,6 +499,7 @@ def _orthogonalize_updates(updates, group):
 class MuonOptimizer(torch.optim.Optimizer):
     """Muon for 2D and batched MoE matrices. https://kellerjordan.github.io/posts/muon/"""
 
+    family = "muon"
     selects_matrix = staticmethod(is_hidden_matrix)
 
     def __init__(
@@ -519,6 +641,7 @@ class MuonCOptimizer(MuonOptimizer):
 class MuonHOptimizer(MuonOptimizer):
     """Muon on fixed Frobenius spheres. https://arxiv.org/abs/2606.16899"""
 
+    family = "muonh"
     hyperball_norms: dict | None = None
 
     def __init__(
@@ -639,12 +762,15 @@ class MuonHOptimizer(MuonOptimizer):
 
 FALLBACK_OPTIMIZER_REGISTRY = {
     "adamw": AdamWOptimizer,
+    "adamw-mini": AdamWMiniOptimizer,
     "lion": LionOptimizer,
 }
 
 MATRIX_OPTIMIZER_REGISTRY = {
     "adamw": AdamWOptimizer,
     "adamc": AdamCOptimizer,
+    "adamw-mini": AdamWMiniOptimizer,
+    "adamc-mini": AdamCMiniOptimizer,
     "adamh": AdamHOptimizer,
     "lion": LionOptimizer,
     "muonw": MuonOptimizer,
@@ -784,16 +910,15 @@ def build_optimizer(
     fallback = kwargs["fallback"]
     matrix_name = matrix["optimizer_cls"]
     fallback_name = fallback["optimizer_cls"]
-    correct_matrix_decay = matrix_name in ("adamc", "muonc")
-    selects_matrix = getattr(
-        MATRIX_OPTIMIZER_REGISTRY[matrix_name], "selects_matrix", is_hidden_matrix
-    )
+    matrix_cls = MATRIX_OPTIMIZER_REGISTRY[matrix_name]
+    correct_matrix_decay = issubclass(matrix_cls, (AdamCOptimizer, MuonCOptimizer))
+    selects_matrix = getattr(matrix_cls, "selects_matrix", is_hidden_matrix)
     patterns = [(re.compile(k), k) for k in config.optimizer.lr_mult.keys()]
     matrix_kwargs = matrix["optimizer_kwargs"].copy()
     head_layouts = {}
     qk_pre_head = matrix_kwargs.pop("qk_pre_head", True)
     v_pre_head = matrix_kwargs.pop("v_pre_head", False)
-    if issubclass(MATRIX_OPTIMIZER_REGISTRY[matrix_name], MuonOptimizer) and (
+    if issubclass(matrix_cls, (MuonOptimizer, AdamWMiniOptimizer)) and (
         qk_pre_head or v_pre_head
     ):
         per_head = {"q": qk_pre_head, "k": qk_pre_head, "v": v_pre_head}

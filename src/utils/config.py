@@ -630,6 +630,7 @@ class OptimizerConfig:
         kwargs.setdefault("weight_decay", 0.1)
         if adam_cls == "adamh":
             kwargs.setdefault("hyperball_eps", 1e-10)
+        if adam_cls in ("adamh", "adamw-mini", "adamc-mini"):
             kwargs["fused"] = False
         else:
             kwargs.setdefault("fused", True)

@@ -13,8 +13,10 @@ from src.layers.attention import (
     MultiHeadLatentAttention,
 )
 from src.training.optimizer import (
+    AdamCMiniOptimizer,
     AdamCOptimizer,
     AdamHOptimizer,
+    AdamWMiniOptimizer,
     AdamWOptimizer,
     LionOptimizer,
     MuonOptimizer,
@@ -29,6 +31,17 @@ from src.training.optimizer import (
 )
 
 MUON_MATRIX_CLASSES = ["muonw", "muonc", "muons", "muonh"]
+ADAM_MINI_PARAM_CASES = [
+    ("dense.weight", (4, 2), "row"),
+    ("moe.expert_gate", (2, 2, 2), "row"),
+    ("moe.expert_up", (2, 2, 2), "row"),
+    ("moe.expert_down", (2, 2, 2), "row"),
+    ("norm.bias", (8,), "element"),
+    ("moe.expert_up_bias", (2, 4), "element"),
+    ("norm.weight", (8,), "tensor"),
+    ("custom.matrix", (4, 2), "row"),
+    ("custom.weight", (2, 2, 2), "row"),
+]
 
 # --------------------------------------------------------------------------- #
 # Shared helpers                                                              #
@@ -318,6 +331,163 @@ def test_adamc_step_zero_lr_group():
     optimizer.step()
 
     assert torch.equal(param.detach(), torch.tensor([2.0, -3.0]))
+
+
+@pytest.mark.parametrize("optimizer_cls", [AdamWMiniOptimizer, AdamCMiniOptimizer])
+@pytest.mark.parametrize("param_case", ADAM_MINI_PARAM_CASES)
+def test_adam_mini_step_precision(optimizer_cls, param_case):
+    param_name, shape, second_moment = param_case
+    expected = torch.tensor([1.0, -2.0, 3.0, -1.0, -1.0, 0.5, 1.0, 1.0]).reshape(shape)
+    param = torch.nn.Parameter(expected.clone())
+    peak_lr, eps = 0.125, 0.125
+    weight_decay = 0.375 if second_moment == "row" else 0.0
+    beta1, beta2 = 0.5, 0.75
+    optimizer = optimizer_cls(
+        [(param_name, param)],
+        lr=peak_lr,
+        weight_decay=weight_decay,
+        betas=(beta1, beta2),
+        adam_eps=eps,
+    )
+    first_grad = torch.tensor([1.0, -2.0, 0.0, 1.0, 3.0, -1.0, -1.0, 0.0]).reshape(
+        shape
+    )
+    second_grad = torch.tensor([0.0, 1.0, 1.0, -2.0, 0.0, 0.0, -1.0, -2.0]).reshape(
+        shape
+    )
+    if second_moment == "tensor":
+        first_squares, second_squares = torch.tensor(17 / 8), torch.tensor(11 / 8)
+    elif second_moment == "element":
+        first_squares, second_squares = first_grad.square(), second_grad.square()
+    else:
+        reduced_shape = (*shape[:-1], 1)
+        first_squares = torch.tensor([2.5, 0.5, 5.0, 0.5]).reshape(reduced_shape)
+        second_squares = torch.tensor([0.5, 2.5, 0.0, 2.5]).reshape(reduced_shape)
+    momentum, variance = torch.zeros_like(expected), torch.zeros_like(first_squares)
+    step = 0
+
+    for lr, gradient, squares in [
+        (peak_lr, first_grad, first_squares),
+        (0.0, second_grad, second_squares),
+        (peak_lr / 2, None, None),
+        (peak_lr / 2, first_grad, first_squares),
+    ]:
+        optimizer.param_groups[0]["lr"] = lr
+        param.grad = gradient.clone() if gradient is not None else None
+        before = param.detach().clone()
+        if gradient is not None:
+            step += 1
+            momentum = beta1 * momentum + (1 - beta1) * gradient
+            variance = beta2 * variance + (1 - beta2) * squares
+            mean = momentum / (1 - beta1**step)
+            rms = (variance / (1 - beta2**step)).sqrt()
+            decay = weight_decay
+            if optimizer_cls is AdamCMiniOptimizer:
+                decay *= lr / peak_lr
+            expected = expected * (1 - lr * decay) - lr * mean / (rms + eps)
+
+        optimizer.step()
+        if lr == 0.0 or gradient is None:
+            assert torch.equal(param, before)
+        torch.testing.assert_close(param, expected, atol=1.1e-6, rtol=0)
+        state = optimizer.state[param]
+        torch.testing.assert_close(state["exp_avg"], momentum, atol=0, rtol=0)
+        torch.testing.assert_close(state["exp_avg_sq"], variance, atol=0, rtol=0)
+        assert state["step"] == step
+
+        if lr == 0.0:
+            checkpoint = copy.deepcopy(optimizer.state_dict())
+            param = torch.nn.Parameter(param.detach().clone())
+            optimizer = optimizer_cls([(param_name, param)])
+            optimizer.load_state_dict(checkpoint)
+
+
+@pytest.mark.parametrize("matrix_cls", ["adamw-mini", "adamc-mini"])
+def test_build_optimizer_adam_mini_precision(matrix_cls):
+    model = torch.nn.ModuleDict(
+        {
+            "mha": MultiHeadAttention(8, n_heads=2, bias=True, attn_sink=True),
+            "gqa": GroupedQueryAttention(
+                8, n_heads=4, n_kv_heads=2, attn_gate="headwise"
+            ),
+            "mla": MultiHeadLatentAttention(
+                8,
+                n_heads=2,
+                qk_nope_head_dim=2,
+                qk_rope_head_dim=2,
+                v_head_dim=3,
+                kv_lora_rank=4,
+                q_lora_rank=4,
+            ),
+            "token_emb": torch.nn.Embedding(5, 8),
+            "lm_head": torch.nn.Linear(8, 5, bias=False),
+            "norm": torch.nn.LayerNorm(8),
+            "moe": torch.nn.ParameterDict(
+                {"expert_up": torch.ones(2, 3, 4), "expert_up_bias": torch.ones(2, 3)}
+            ),
+        }
+    )
+    model.register_parameter("other", torch.nn.Parameter(torch.ones(2, 3)))
+    cfg = TrainConfig(
+        optimizer=OptimizerConfig(
+            lr=0.1,
+            lr_mult={"q_proj": 0.5},
+            optimizer_kwargs={
+                "matrix": {"optimizer_cls": matrix_cls},
+                "fallback": {"optimizer_cls": "adamw-mini"},
+            },
+        )
+    )
+    optimizer = build_optimizer(model, cfg)
+    for group in optimizer.param_groups:
+        group["lr"] = group["max_lr"] / 2
+    for name, param in model.named_parameters():
+        param.detach().fill_(1)
+        if param.ndim == 1 or name.endswith("bias") or name == "other":
+            grad = torch.arange(1.0, param.numel() + 1).reshape_as(param)
+        else:
+            rows = torch.arange(1.0, param.numel() // param.size(-1) + 1)
+            grad = rows.reshape(param.shape[:-1] + (1,)).expand_as(param)
+        param.grad = grad.clone()
+    optimizer.step()
+
+    head_widths = {
+        "mha.q_proj.weight": 4,
+        "mha.k_proj.weight": 4,
+        "gqa.q_proj.weight": 2,
+        "gqa.k_proj.weight": 2,
+        "mla.q_b_proj.weight": 4,
+    }
+    for name, param in model.named_parameters():
+        grad = param.grad
+        no_decay = param.ndim == 1 or name.endswith("bias")
+        if name in head_widths:
+            width = head_widths[name]
+            squares = grad.reshape(-1, width, grad.size(1)).square().mean((1, 2))
+            rows = squares.repeat_interleave(width).unsqueeze(1)
+        elif name == "mla.kv_b_proj.weight":
+            squares = torch.tensor([2.5, 9.0, 16.0, 25.0, 42.5, 64.0, 81.0, 100.0])
+            rows = squares[[0, 0, 1, 2, 3, 4, 4, 5, 6, 7]].unsqueeze(1)
+        elif name.endswith("bias"):
+            squares = rows = grad.square()
+        elif param.ndim == 1:
+            squares = rows = grad.square().mean()
+        else:
+            squares = rows = grad.square().mean(-1, keepdim=True)
+        state = optimizer.state[param]
+        actual_squares = state["exp_avg_sq"]
+        if name in head_widths or name == "mla.kv_b_proj.weight":
+            actual_squares = actual_squares.flatten()
+        torch.testing.assert_close(actual_squares, squares * 0.01, atol=4.6e-7, rtol=0)
+        lr = 0.025 if "q_proj" in name else 0.05
+        decay = 0.0 if no_decay else 0.1
+        if matrix_cls == "adamc-mini" and name not in (
+            "token_emb.weight",
+            "lm_head.weight",
+        ):
+            decay *= 0.5
+        expected = 1 - lr * decay - lr * grad / (rows.sqrt() + 1e-8)
+        torch.testing.assert_close(param, expected, atol=4.2e-7, rtol=0)
 
 
 def test_build_optimizer_dispatches_to_adamc():
@@ -849,7 +1019,7 @@ def test_compositeoptimizer_step_closure():
     assert not torch.equal(bias, torch.ones_like(bias))
 
 
-@pytest.mark.parametrize("fallback_cls", ["adamw", "lion"])
+@pytest.mark.parametrize("fallback_cls", ["adamw", "adamw-mini", "lion"])
 def test_build_optimizer_composite_fallback(fallback_cls):
     model = torch.nn.Module()
     model.attn = torch.nn.Linear(2, 2)
@@ -893,6 +1063,8 @@ def test_build_optimizer_composite_fallback(fallback_cls):
     for param in (model.token_emb.weight, model.lm_head.weight):
         assert param in optimizer.fallback.state
         assert "radius" not in optimizer.fallback.state[param]
+        if fallback_cls == "adamw-mini":
+            assert optimizer.fallback.state[param]["exp_avg_sq"].shape == (3, 1)
     assert "radius" in optimizer.matrix.state[model.router.weight]
 
 

@@ -10,10 +10,8 @@ from src.metrics.quant import QuantizationStats
 from src.model.transformer import TransformerLM
 from src.quant.constants import EPS
 from src.training.optimizer import (
-    LionOptimizer,
     CompositeOptimizer,
-    MuonHOptimizer,
-    MuonOptimizer,
+    broadcast_adam_mini_rows,
     adjust_muon_lr,
     is_hidden_matrix,
     muon_matrix_norms,
@@ -190,14 +188,11 @@ def compute_param_step_norm(
 def _optimizer_groups(optimizer: CompositeOptimizer) -> dict:
     groups_by_family = {}
     for child in (optimizer.matrix, optimizer.fallback):
-        if isinstance(child, torch.optim.Adam):
+        family = child.family
+        if family == "adam-mini":
             family = "adam"
-        elif isinstance(child, LionOptimizer):
-            family = "lion"
-        elif isinstance(child, MuonOptimizer):
+        elif family == "muonh":
             family = "muon"
-        else:
-            continue
         groups_by_family.setdefault(family, []).extend(
             (child, group) for group in child.param_groups
         )
@@ -327,6 +322,8 @@ def compute_effective_lr(optimizer: CompositeOptimizer) -> dict[str, float]:
                 if family == "adam":
                     rates = _adam_rms(group, state).add_(group["adam_eps"])
                     torch.div(lr, rates, out=rates)
+                    if child.family == "adam-mini" and group.get("head_layout"):
+                        rates = broadcast_adam_mini_rows(rates, group["head_layout"])
                 elif family == "muon":
                     momentum = group["momentum"]
                     rate = lr
@@ -339,7 +336,7 @@ def compute_effective_lr(optimizer: CompositeOptimizer) -> dict[str, float]:
                         rate = math.nan
 
                     rows, cols = param.shape[-2:]
-                    if isinstance(child, MuonHOptimizer):
+                    if child.family == "muonh":
                         # Unit Frobenius norm before projection onto the weight sphere.
                         rates = state["radius"] * (rate / math.sqrt(rows * cols))
                         if group.get("head_layout"):
