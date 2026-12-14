@@ -16,6 +16,7 @@ from src.training.optimizer import (
     MuonOptimizer,
     adjust_muon_lr,
     is_hidden_matrix,
+    muon_matrix_norms,
 )
 from src.utils.config import TrainConfig
 
@@ -279,7 +280,9 @@ def compute_eps_bound_ratios(optimizer: CompositeOptimizer) -> dict[str, float]:
                     if group["nesterov"]:
                         update = torch.lerp(param.grad, update, group["momentum"])
                     # Match the input precision used by Newton-Schulz.
-                    norms = update.bfloat16().norm(dim=(-2, -1))
+                    norms = muon_matrix_norms(
+                        update.bfloat16(), group.get("head_layout")
+                    )
                     record("muon", name, norms, group["muon_eps"])
 
                 if hyperball_norms is not None and param in hyperball_norms:
@@ -339,6 +342,8 @@ def compute_effective_lr(optimizer: CompositeOptimizer) -> dict[str, float]:
                     if isinstance(child, MuonHOptimizer):
                         # Unit Frobenius norm before projection onto the weight sphere.
                         rates = state["radius"] * (rate / math.sqrt(rows * cols))
+                        if group.get("head_layout"):
+                            rates = rates.norm(dtype=torch.float64)
                     else:
                         rate = adjust_muon_lr(rate, group["adjust_lr_fn"], rows, cols)
                         # A full-rank polar factor has squared Frobenius norm min(rows, cols).

@@ -274,6 +274,13 @@ class MultiHeadAttention(nn.Module):
             _patch_flex_attention()
         self._attn_fn = _ATTN_IMPL[attn_implementation]
 
+    def head_layouts(self) -> dict[nn.Parameter, dict[str, int]]:
+        return {
+            self.q_proj.weight: {"q": self.d_head},
+            self.k_proj.weight: {"k": self.d_head},
+            self.v_proj.weight: {"v": self.d_head},
+        }
+
     @classmethod
     def compute_flops(
         cls,
@@ -403,6 +410,13 @@ class GroupedQueryAttention(nn.Module):
         if attn_implementation == "flex_attention" and attn_sink:
             _patch_flex_attention()
         self._attn_fn = _ATTN_IMPL[attn_implementation]
+
+    def head_layouts(self) -> dict[nn.Parameter, dict[str, int]]:
+        return {
+            self.q_proj.weight: {"q": self.d_head},
+            self.k_proj.weight: {"k": self.d_head},
+            self.v_proj.weight: {"v": self.d_head},
+        }
 
     @classmethod
     def compute_flops(
@@ -565,6 +579,13 @@ class MultiHeadLatentAttention(nn.Module):
         if attn_implementation == "flex_attention" and attn_sink:
             _patch_flex_attention()
         self._attn_fn = _ATTN_IMPL[attn_implementation]
+
+    def head_layouts(self) -> dict[nn.Parameter, dict[str, int]]:
+        query = self.q_b_proj if self.q_lora_rank > 0 else self.q_proj
+        return {
+            query.weight: {"q": self.qk_head_dim},
+            self.kv_b_proj.weight: {"k": self.qk_nope_head_dim, "v": self.v_head_dim},
+        }
 
     @classmethod
     def compute_flops(

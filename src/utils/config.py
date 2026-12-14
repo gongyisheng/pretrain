@@ -642,13 +642,19 @@ class OptimizerConfig:
     def _post_init_muon(self, muon_cls: str, kwargs: dict) -> None:
         kwargs.setdefault("momentum", 0.95)
         kwargs.setdefault("nesterov", True)
-        # Rescale Muon's update RMS to AdamW's so both halves share one lr.
-        kwargs.setdefault("adjust_lr_fn", "match_rms_adamw")
+        # Enable pre-head Muon
+        kwargs.setdefault("qk_pre_head", True)
+        kwargs.setdefault("v_pre_head", False)
+        kwargs.setdefault("adjust_lr_fn", "original")
+        _check_value(
+            "adjust_lr_fn",
+            kwargs["adjust_lr_fn"],
+            ("original", "match_rms_adamw"),
+        )
         kwargs.setdefault("muon_eps", 1e-8)
         kwargs.setdefault("weight_decay", 0.1)
         if muon_cls == "muonh":
             kwargs.setdefault("hyperball_eps", 1e-10)
-            kwargs["adjust_lr_fn"] = None
 
     def __post_init__(self):
         _check_value("optimizer_cls", self.optimizer_cls, ("composite",))
