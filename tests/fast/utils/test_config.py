@@ -417,6 +417,7 @@ def test_load_config_optimizer_defaults(tmp_path):
     del raw["optimizer"]
     config = load_config(_write_yaml(tmp_path, raw)).optimizer
     assert (config.optimizer_cls, config.lr) == ("composite", 5e-4)
+    assert config == TrainConfig().optimizer
     assert config.optimizer_kwargs == {
         "matrix": {
             "optimizer_cls": "adamw",
@@ -1237,6 +1238,8 @@ def test_optimizer_config_role_defaults(role, optimizer_cls, expected):
         "composite", lr=1e-3, optimizer_kwargs={role: {"optimizer_cls": optimizer_cls}}
     )
     assert config.optimizer_kwargs[role]["optimizer_kwargs"] == expected
+    other_role = "fallback" if role == "matrix" else "matrix"
+    assert config.optimizer_kwargs[other_role]["optimizer_cls"] == "adamw"
     # An explicit value wins.
     for key in expected:
         value = "set"
@@ -1252,6 +1255,28 @@ def test_optimizer_config_role_defaults(role, optimizer_cls, expected):
         )
         expected_kwargs = {**expected, key: value}
         assert cfg.optimizer_kwargs[role]["optimizer_kwargs"] == expected_kwargs
+
+
+@pytest.mark.parametrize("matrix_cls", ["adamw-mini", "adamc-mini"])
+def test_optimizer_config_adam_mini_defaults(matrix_cls):
+    matrix = {"optimizer_cls": matrix_cls, "optimizer_kwargs": {"fused": True}}
+    fallback = {"optimizer_cls": "adamw-mini", "optimizer_kwargs": {"fused": True}}
+    roles = OptimizerConfig(
+        optimizer_kwargs={"matrix": matrix, "fallback": fallback}
+    ).optimizer_kwargs
+    assert roles["matrix"]["optimizer_cls"] == matrix_cls
+    assert roles["fallback"]["optimizer_cls"] == "adamw-mini"
+    for child in roles.values():
+        assert child["optimizer_kwargs"] == {
+            "betas": (0.9, 0.99),
+            "adam_eps": 1e-8,
+            "weight_decay": 0.1,
+            "fused": False,
+        }
+    default_roles = OptimizerConfig(
+        optimizer_kwargs={"matrix": matrix}
+    ).optimizer_kwargs
+    assert default_roles["fallback"]["optimizer_cls"] == "adamw"
 
 
 def test_optimizer_config_adamh_matrix_defaults():
@@ -1284,13 +1309,11 @@ def test_load_config_composite(tmp_path):
     raw["optimizer"] = {
         "optimizer_cls": "composite",
         "optimizer_kwargs": {
-            "unused_option": True,
             "matrix": {
                 "optimizer_cls": "muonh",
                 "optimizer_kwargs": {"ns_steps": 3, "muon_eps": "1e-6"},
-                "unused_option": True,
             },
-            "fallback": {"optimizer_cls": "lion", "unused_option": True},
+            "fallback": {"optimizer_cls": "lion"},
         },
     }
     path = _write_yaml(tmp_path, raw)
@@ -1298,11 +1321,25 @@ def test_load_config_composite(tmp_path):
     assert set(kwargs) == {"matrix", "fallback"}
     assert set(kwargs["matrix"]) == {"optimizer_cls", "optimizer_kwargs"}
     assert set(kwargs["fallback"]) == {"optimizer_cls", "optimizer_kwargs"}
-    assert kwargs["matrix"]["optimizer_kwargs"]["adjust_lr_fn"] is None
+    assert kwargs["matrix"]["optimizer_kwargs"]["adjust_lr_fn"] == "original"
     assert kwargs["matrix"]["optimizer_kwargs"]["ns_steps"] == 3
     assert kwargs["matrix"]["optimizer_kwargs"]["muon_eps"] == 1e-6
     assert kwargs["matrix"]["optimizer_kwargs"]["hyperball_eps"] == 1e-10
+    assert kwargs["matrix"]["optimizer_kwargs"]["qk_pre_head"] is True
+    assert kwargs["matrix"]["optimizer_kwargs"]["v_pre_head"] is False
     assert kwargs["fallback"]["optimizer_kwargs"]["foreach"] is True
+    config = load_config(
+        path,
+        [
+            "optimizer.optimizer_kwargs.matrix.optimizer_cls=muonw",
+            "optimizer.optimizer_kwargs.matrix.optimizer_kwargs.qk_pre_head=false",
+            "optimizer.optimizer_kwargs.matrix.optimizer_kwargs.v_pre_head=true",
+        ],
+    )
+    options = config.optimizer.optimizer_kwargs["matrix"]["optimizer_kwargs"]
+    assert options["adjust_lr_fn"] == "original"
+    assert options["qk_pre_head"] is False
+    assert options["v_pre_head"] is True
 
     shared = {"optimizer_kwargs": {"weight_decay": 0.2}}
     raw["optimizer"]["optimizer_kwargs"] = {"matrix": shared, "fallback": shared}
@@ -1327,6 +1364,18 @@ def test_load_config_composite(tmp_path):
 
 
 INVALID_COMPOSITE_KWARGS = [
+    [],
+    {"matrix": []},
+    {"fallback": None},
+    {"unused_option": True},
+    {"embedding": {}},
+    {"matrix": {"unused_option": True}},
+    {"fallback": {"unused_option": True}},
+    *[
+        {"matrix": {"optimizer_cls": name, "optimizer_kwargs": {"adjust_lr_fn": value}}}
+        for name in ("muonw", "muonh")
+        for value in (None, "none", "unknown")
+    ],
     {"matrix": {"optimizer_cls": "muon"}},
     {"matrix": {"optimizer_cls": "composite"}},
     {"matrix": {"optimizer_kwargs": []}},

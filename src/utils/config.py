@@ -630,6 +630,7 @@ class OptimizerConfig:
         kwargs.setdefault("weight_decay", 0.1)
         if adam_cls == "adamh":
             kwargs.setdefault("hyperball_eps", 1e-10)
+        if adam_cls in ("adamh", "adamw-mini", "adamc-mini"):
             kwargs["fused"] = False
         else:
             kwargs.setdefault("fused", True)
@@ -642,13 +643,19 @@ class OptimizerConfig:
     def _post_init_muon(self, muon_cls: str, kwargs: dict) -> None:
         kwargs.setdefault("momentum", 0.95)
         kwargs.setdefault("nesterov", True)
-        # Rescale Muon's update RMS to AdamW's so both halves share one lr.
-        kwargs.setdefault("adjust_lr_fn", "match_rms_adamw")
+        # Enable pre-head Muon
+        kwargs.setdefault("qk_pre_head", True)
+        kwargs.setdefault("v_pre_head", False)
+        kwargs.setdefault("adjust_lr_fn", "original")
+        _check_value(
+            "adjust_lr_fn",
+            kwargs["adjust_lr_fn"],
+            ("original", "match_rms_adamw"),
+        )
         kwargs.setdefault("muon_eps", 1e-8)
         kwargs.setdefault("weight_decay", 0.1)
         if muon_cls == "muonh":
             kwargs.setdefault("hyperball_eps", 1e-10)
-            kwargs["adjust_lr_fn"] = None
 
     def __post_init__(self):
         _check_value("optimizer_cls", self.optimizer_cls, ("composite",))
@@ -662,15 +669,19 @@ class OptimizerConfig:
             min_lr = schedule.setdefault("min_lr", 1e-5)
             if type(min_lr) not in (int, float) or not 0 <= min_lr <= self.lr:
                 raise ValueError("min_lr must be between zero and optimizer.lr")
-        roles = self.optimizer_kwargs if isinstance(self.optimizer_kwargs, dict) else {}
+        roles = self.optimizer_kwargs
+        _check_type("optimizer_kwargs", roles, dict)
+        for role in roles:
+            _check_value("optimizer role", role, ("matrix", "fallback"))
         self.optimizer_kwargs = {}
         for role, registry in (
             ("matrix", MATRIX_OPTIMIZER_REGISTRY),
             ("fallback", FALLBACK_OPTIMIZER_REGISTRY),
         ):
             child = roles.get(role, {})
-            if not isinstance(child, dict):
-                child = {}
+            _check_type(role, child, dict)
+            for key in child:
+                _check_value(f"{role} key", key, ("optimizer_cls", "optimizer_kwargs"))
             name = child.get("optimizer_cls", "adamw")
             try:
                 optimizer_cls = registry[name]

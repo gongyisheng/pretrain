@@ -432,6 +432,78 @@ def test_compute_effective_lr_muon(momentum, tall_rate, wide_rate, total):
     )
 
 
+@pytest.mark.parametrize("matrix_cls", ["muonw", "muonh"])
+@pytest.mark.parametrize("qk_pre_head", [False, True])
+@pytest.mark.parametrize("v_pre_head", [False, True])
+def test_compute_effective_lr_muon_per_head(matrix_cls, qk_pre_head, v_pre_head):
+    # Two scalar keys with radii 1 and 3, and two values with radii 2 and 0.
+    layout = ((1, qk_pre_head), (2, v_pre_head)) if qk_pre_head or v_pre_head else None
+    weight = torch.nn.Parameter(
+        torch.tensor([1.0, 2.0, 0.0, 3.0, 0.0, 0.0]).view(-1, 1)
+    )
+    options = {"momentum": 0.0, "muon_eps": 0.75, "ns_steps": 0}
+    if matrix_cls == "muonh":
+        options["hyperball_eps"] = 0.6
+    optimizer = CompositeOptimizer(
+        [{"params": [("kv", weight)], "head_layout": layout}],
+        [],
+        lr=0.5,
+        matrix_cls=matrix_cls,
+        matrix_kwargs=options,
+    )
+    optimizer.matrix.hyperball_norms = {}
+    weight.grad = torch.tensor([0.25, 1.0, 0.5, 2.0, 0.0, 0.0]).view_as(weight)
+    optimizer.step()
+
+    rate = 0.5 * math.sqrt(14 / 6) if matrix_cls == "muonh" else 0.5
+    assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(
+        {"eff_lr/kv": rate, "eff_lr_muon": rate}
+    )
+    ratios = metric_utils.compute_eps_bound_ratios(optimizer)
+    expected = 1 / 3 if qk_pre_head else 0
+    assert (
+        ratios["muon_eps_bound_ratio"] == ratios["muon_eps_bound_ratio/kv"] == expected
+    )
+    if matrix_cls == "muonh":
+        assert ratios["hyperball_direction_eps_bound_ratio/kv"] == expected
+        assert ratios["hyperball_projection_eps_bound_ratio/kv"] == 0
+
+
+@pytest.mark.parametrize("matrix_cls", ["adamw-mini", "adamc-mini", "adamw"])
+def test_compute_effective_lr_adam_head_layout(matrix_cls):
+    # Equal gradients within each key head yield the same rates for all variants.
+    weight = torch.nn.Parameter(torch.ones(6, 1))
+    norm = torch.nn.Parameter(torch.ones(4))
+    options = {"betas": (0.0, 0.0), "adam_eps": 1.0}
+    optimizer = CompositeOptimizer(
+        [{"params": [("kv", weight)], "head_layout": ((2, True), (1, False))}],
+        [{"params": [("norm.weight", norm)]}],
+        lr=1.0,
+        matrix_cls=matrix_cls,
+        matrix_kwargs=options,
+        fallback_cls="adamw-mini",
+        fallback_kwargs=options,
+    )
+    weight.grad = torch.tensor([1.0, 1.0, 3.0, 0.5, 0.5, 7.0]).view_as(weight)
+    norm.grad = torch.tensor([0.0, 0.0, 0.0, 1.5])
+    optimizer.step()
+    weight_squared_rate = 2 / 4 + 1 / 16 + 2 / 2.25 + 1 / 64
+    norm_rate = 1 / 1.75
+    assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(
+        {
+            "eff_lr/kv": math.sqrt(weight_squared_rate / 6),
+            "eff_lr/norm.weight": norm_rate,
+            "eff_lr_adam": math.sqrt((weight_squared_rate + 4 * norm_rate**2) / 10),
+        }
+    )
+    weight_hits, weight_eligible = (2, 6) if matrix_cls == "adamw" else (1, 4)
+    assert metric_utils.compute_eps_bound_ratios(optimizer) == {
+        "adam_eps_bound_ratio": (weight_hits + 1) / (weight_eligible + 1),
+        "adam_eps_bound_ratio/kv": weight_hits / weight_eligible,
+        "adam_eps_bound_ratio/norm.weight": 1.0,
+    }
+
+
 def test_compute_effective_lr_hybrid():
     # The two 2x3 experts have radii 2 and 4, the 2x2 matrix has radius 1.
     experts = torch.zeros(2, 2, 3)

@@ -31,6 +31,8 @@ def _is_hidden_matrix_group(param_group: dict) -> bool:
 class AdamWOptimizer(torch.optim.AdamW):
     """Keep adam_eps for training and eps for PyTorch's AdamW step."""
 
+    family = "adam"
+
     def __init__(
         self,
         params,
@@ -93,12 +95,13 @@ def _hyperball_step(
     lr: float,
     hyperball_eps: float,
     hyperball_norms: dict | None,
+    dims: tuple[int, ...] = (-2, -1),
 ) -> None:
     direction = direction.to(dtype=radius.dtype)
-    direction_norm = direction.norm(dim=(-2, -1), keepdim=True)
+    direction_norm = direction.norm(p=2, dim=dims, keepdim=True)
     direction = direction / direction_norm.clamp_min(hyperball_eps)
     unprojected = param.to(dtype=radius.dtype) - lr * radius * direction
-    unprojected_norm = unprojected.norm(dim=(-2, -1), keepdim=True)
+    unprojected_norm = unprojected.norm(p=2, dim=dims, keepdim=True)
     if hyperball_norms is not None:
         hyperball_norms[param] = direction_norm, unprojected_norm
     projected = radius * unprojected / unprojected_norm.clamp_min(hyperball_eps)
@@ -110,6 +113,7 @@ def _hyperball_step(
 class AdamHOptimizer(torch.optim.Adam):
     """Adam on fixed Frobenius spheres. https://arxiv.org/abs/2606.16899"""
 
+    family = "adam"
     selects_matrix = staticmethod(is_hidden_matrix)
     hyperball_norms: dict | None = None
 
@@ -220,6 +224,8 @@ class AdamHOptimizer(torch.optim.Adam):
 class LionOptimizer(torch.optim.Optimizer):
     """Lion sign-momentum optimizer. https://arxiv.org/abs/2302.06675"""
 
+    family = "lion"
+
     def __init__(
         self,
         params,
@@ -300,55 +306,200 @@ class LionOptimizer(torch.optim.Optimizer):
         return loss
 
 
-def adjust_muon_lr(
-    lr: float, adjust_lr_fn: str | None, dim_out: int, dim_in: int
-) -> float:
+def adjust_muon_lr(lr: float, adjust_lr_fn: str, dim_out: int, dim_in: int) -> float:
     """Scale Muon's learning rate by matrix shape."""
-    if adjust_lr_fn is None or adjust_lr_fn == "original":
-        ratio = math.sqrt(max(1, dim_out / dim_in))
-    elif adjust_lr_fn == "match_rms_adamw":
-        ratio = 0.2 * math.sqrt(max(dim_out, dim_in))
-    else:
-        ratio = 1.0
-    return lr * ratio
+    if adjust_lr_fn == "original":
+        return lr * math.sqrt(max(1, dim_out / dim_in))
+    if adjust_lr_fn == "match_rms_adamw":
+        return lr * (0.2 * math.sqrt(max(dim_out, dim_in)))
+    raise ValueError(f"unknown adjust_lr_fn: {adjust_lr_fn!r}")
 
 
-def _ns_iterate(X, a, b, c, ns_steps, muon_eps):
-    """Run quintic Newton-Schulz on a batch of matrices."""
-    transposed = X.size(-2) > X.size(-1)  # work on the smaller Gram side
-    if transposed:
-        X = X.mT
+HeadLayout = tuple[tuple[int, bool], ...]  # (rows per head, optimize per head)
+
+
+def split_heads(tensor: torch.Tensor, layout: HeadLayout | None):
+    """Return writable views of the projections packed into each head."""
+    if layout is None:
+        return (tensor,)
+    widths = [width for width, _ in layout]
+    heads = tensor.unflatten(-2, (-1, sum(widths)))
+    return heads.split(widths, dim=-2)
+
+
+def broadcast_adam_mini_rows(values: torch.Tensor, layout: HeadLayout):
+    """Broadcast compact head statistics to projection rows, including packed MLA K/V."""
+    widths = [1 if per_head else width for width, per_head in layout]
+    parts = values.split(widths, dim=1)
+    rows = [part.expand(-1, width) for part, (width, _) in zip(parts, layout)]
+    return torch.cat(rows, dim=1).reshape(-1, 1)
+
+
+class AdamWMiniOptimizer(AdamWOptimizer):
+    """Adam-mini (arXiv:2406.16793) shares second moments except for biases."""
+
+    family = "adam-mini"
+
+    def __init__(
+        self,
+        params,
+        lr: float = 1e-3,
+        betas=(0.9, 0.999),
+        adam_eps: float = 1e-8,
+        weight_decay: float = 1e-2,
+        fused: bool = False,
+    ):
+        super().__init__(
+            params,
+            lr=lr,
+            betas=betas,
+            adam_eps=adam_eps,
+            weight_decay=weight_decay,
+            fused=fused,
+        )
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+
+        for group in self.param_groups:
+            lr = group["lr"]
+            beta1, beta2 = group["betas"]
+            names = group.get("param_names")
+            for index, param in enumerate(group["params"]):
+                if param.grad is None:
+                    continue
+                if param.grad.layout != torch.strided:
+                    raise RuntimeError("Adam-mini does not support sparse gradients")
+                dtype = torch.promote_types(param.dtype, torch.float32)
+                grad = param.grad.to(dtype=dtype)
+                name = names[index].lower() if names else ""
+                layout = None
+                if _is_matrix(name, param):
+                    layout = group.get("head_layout")
+                    # Reduce before squaring to avoid a full-size temporary.
+                    squares = torch.linalg.vector_norm(grad, dim=-1, keepdim=True)
+                    squares.square_().div_(grad.size(-1))
+                elif "bias" in name:
+                    squares = grad.square()
+                else:
+                    squares = grad.square().mean()
+                if layout:
+                    parts = split_heads(squares, layout)
+                    squares = torch.cat(
+                        [
+                            part.mean(dim=1, keepdim=True) if per_head else part
+                            for part, (_, per_head) in zip(parts, layout)
+                        ],
+                        dim=1,
+                    ).squeeze(-1)
+
+                state = self.state[param]
+                if not state:
+                    state["step"] = 0
+                    state["exp_avg"] = torch.zeros_like(grad)
+                    state["exp_avg_sq"] = torch.zeros_like(squares)
+                state["step"] += 1
+                step = state["step"]
+                momentum = state["exp_avg"].lerp_(grad, 1 - beta1)
+                variance = state["exp_avg_sq"].lerp_(squares, 1 - beta2)
+                if lr == 0.0:
+                    continue
+                denom = variance.sqrt().div_(math.sqrt(1 - beta2**step))
+                denom.add_(group["adam_eps"])
+                if layout:
+                    denom = broadcast_adam_mini_rows(denom, layout)
+                param.mul_(1 - lr * group["weight_decay"])
+                param.addcdiv_(momentum, denom, value=-lr / (1 - beta1**step))
+        return loss
+
+    def load_state_dict(self, state_dict):
+        super().load_state_dict(state_dict)
+        # Restore the saved step counter and unrounded state tensors.
+        for group, saved_group in zip(self.param_groups, state_dict["param_groups"]):
+            for param, saved_id in zip(group["params"], saved_group["params"]):
+                saved_state = state_dict["state"].get(saved_id, {})
+                if not saved_state:
+                    continue
+                state = self.state[param]
+                state["step"] = int(saved_state["step"])
+                dtype = torch.promote_types(param.dtype, torch.float32)
+                if dtype != param.dtype:
+                    for key in ("exp_avg", "exp_avg_sq"):
+                        state[key] = saved_state[key].to(
+                            device=param.device, dtype=dtype, copy=True
+                        )
+
+
+class AdamCMiniOptimizer(AdamCOptimizer, AdamWMiniOptimizer):
+    """Apply AdamC's decay correction around the Adam-mini update."""
+
+    def add_param_group(self, param_group):
+        super().add_param_group(param_group)
+        param_group.setdefault("use_corrected_weight_decay", True)
+        param_group.setdefault("max_lr", param_group["lr"])
+
+
+def muon_blocks(tensor: torch.Tensor, layout: HeadLayout | None):
+    """Pair each view with the matrix dimensions used by Newton-Schulz."""
+    for index, block in enumerate(split_heads(tensor, layout)):
+        rows, cols = block.shape[-2:]
+        if layout and not layout[index][1]:
+            rows *= block.size(-3)
+        yield block, rows, cols
+
+
+def muon_matrix_norms(tensor: torch.Tensor, layout: HeadLayout | None):
+    if layout is None:
+        return tensor.norm(dim=(-2, -1), keepdim=True)
+    norms = [
+        block.reshape(-1, rows, cols).norm(dim=(-2, -1), keepdim=True)
+        for block, rows, cols in muon_blocks(tensor, layout)
+    ]
+    return norms[0] if len(norms) == 1 else torch.cat(norms)
+
+
+def _newton_schulz(X, ns_coefficients, ns_steps, muon_eps):
+    """Run quintic Newton-Schulz on [batch, rows, cols] matrices."""
+    a, b, c = ns_coefficients
     # Spectral norm <= 1 via per-matrix Frobenius norm.
     X = X / X.norm(dim=(-2, -1), keepdim=True).clamp_min(muon_eps)
     for _ in range(ns_steps):
         gram = X @ X.mT
         gram_update = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
         X = torch.baddbmm(X, gram_update, X, beta=a)
-    return X.mT if transposed else X
+    return X
 
 
-def _newton_schulz(grad, ns_coefficients, max_batch_elems, ns_steps, muon_eps):
-    """Orthogonalize 2D or batched matrix gradients in bfloat16 chunks."""
-    a, b, c = ns_coefficients
-    dim_out, dim_in = grad.size(-2), grad.size(-1)
-    leading = grad.shape[:-2]
-    X = grad.bfloat16().reshape(-1, dim_out, dim_in)  # (B, out, in), B=1 if 2D
-    max_batch = max(1, max_batch_elems // (dim_out * dim_in))
-    if X.size(0) > max_batch:
-        X = torch.cat(
-            [
-                _ns_iterate(X[i : i + max_batch], a, b, c, ns_steps, muon_eps)
-                for i in range(0, X.size(0), max_batch)
-            ]
-        )
-    else:
-        X = _ns_iterate(X, a, b, c, ns_steps, muon_eps)
-    return X.reshape(*leading, dim_out, dim_in)
+def _orthogonalize_updates(updates, group):
+    """Batch parameters, heads and experts, then restore each block's shape."""
+    stacked = torch.stack(updates)
+    directions = []
+    for block, rows, cols in muon_blocks(stacked, group.get("head_layout")):
+        matrices = block.bfloat16().reshape(-1, rows, cols)
+        if rows > cols:  # work on the smaller Gram side
+            matrices = matrices.mT
+        max_batch = max(1, group["ns_max_batch_elems"] // (rows * cols))
+        chunks = [
+            _newton_schulz(
+                chunk, group["ns_coefficients"], group["ns_steps"], group["muon_eps"]
+            )
+            for chunk in matrices.split(max_batch)
+        ]
+        ortho = chunks[0] if len(chunks) == 1 else torch.cat(chunks)
+        if rows > cols:
+            ortho = ortho.mT
+        directions.append((ortho.reshape_as(block), rows, cols))
+    return directions
 
 
 class MuonOptimizer(torch.optim.Optimizer):
     """Muon for 2D and batched MoE matrices. https://kellerjordan.github.io/posts/muon/"""
 
+    family = "muon"
     selects_matrix = staticmethod(is_hidden_matrix)
 
     def __init__(
@@ -362,7 +513,7 @@ class MuonOptimizer(torch.optim.Optimizer):
         ns_max_batch_elems: int = 8_000_000,
         muon_eps: float = 1e-8,
         ns_steps: int = 5,
-        adjust_lr_fn: str | None = None,
+        adjust_lr_fn: str = "original",
     ):
         defaults = dict(
             lr=lr,
@@ -402,7 +553,7 @@ class MuonOptimizer(torch.optim.Optimizer):
                     continue
                 buckets.setdefault((tuple(p.shape), p.dtype, p.device), []).append(p)
 
-            for (shape, _, _), params in buckets.items():
+            for params in buckets.values():
                 grads = [p.grad for p in params]
                 bufs = []
                 for p in params:
@@ -416,19 +567,19 @@ class MuonOptimizer(torch.optim.Optimizer):
                     torch._foreach_lerp(grads, bufs, momentum) if nesterov else bufs
                 )
 
-                ortho = _newton_schulz(
-                    torch.stack(updates),  # (K, *shape)
-                    group["ns_coefficients"],
-                    group["ns_max_batch_elems"],
-                    group["ns_steps"],
-                    group["muon_eps"],
-                )
-
-                adjusted_lr = adjust_muon_lr(
-                    lr, group["adjust_lr_fn"], shape[-2], shape[-1]
-                )
-                torch._foreach_mul_(params, 1 - lr * wd)
-                torch._foreach_add_(params, list(ortho.unbind(0)), alpha=-adjusted_lr)
+                layout = group.get("head_layout")
+                directions = _orthogonalize_updates(updates, group)
+                for index, (ortho, rows, cols) in enumerate(directions):
+                    targets = (
+                        [split_heads(p, layout)[index] for p in params]
+                        if layout
+                        else params
+                    )
+                    adjusted_lr = adjust_muon_lr(lr, group["adjust_lr_fn"], rows, cols)
+                    torch._foreach_mul_(targets, 1 - lr * wd)
+                    torch._foreach_add_(
+                        targets, list(ortho.unbind(0)), alpha=-adjusted_lr
+                    )
         return loss
 
 
@@ -452,7 +603,7 @@ class MuonCOptimizer(MuonOptimizer):
         ns_max_batch_elems: int = 8_000_000,
         muon_eps: float = 1e-8,
         ns_steps: int = 5,
-        adjust_lr_fn: str | None = None,
+        adjust_lr_fn: str = "original",
     ):
         super().__init__(
             params,
@@ -490,6 +641,7 @@ class MuonCOptimizer(MuonOptimizer):
 class MuonHOptimizer(MuonOptimizer):
     """Muon on fixed Frobenius spheres. https://arxiv.org/abs/2606.16899"""
 
+    family = "muonh"
     hyperball_norms: dict | None = None
 
     def __init__(
@@ -503,7 +655,7 @@ class MuonHOptimizer(MuonOptimizer):
         ns_max_batch_elems: int = 8_000_000,
         muon_eps: float = 1e-8,
         ns_steps: int = 5,
-        adjust_lr_fn: str | None = None,
+        adjust_lr_fn: str = "original",
         hyperball_eps: float = 1e-10,
     ):
         super().__init__(
@@ -524,7 +676,7 @@ class MuonHOptimizer(MuonOptimizer):
     def add_param_group(self, param_group):
         super().add_param_group(param_group)
         if _is_hidden_matrix_group(param_group):
-            param_group.update(weight_decay=0.0, adjust_lr_fn=None)
+            param_group["weight_decay"] = 0.0
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -535,6 +687,7 @@ class MuonHOptimizer(MuonOptimizer):
 
         for group in self.param_groups:
             lr = group["lr"]
+            layout = group.get("head_layout")
             momentum = group["momentum"]
             nesterov = group["nesterov"]
 
@@ -552,7 +705,7 @@ class MuonHOptimizer(MuonOptimizer):
                     if "momentum_buffer" not in state:
                         state["momentum_buffer"] = torch.zeros_like(p.grad)
                     if "radius" not in state:
-                        state["radius"] = p.float().norm(dim=(-2, -1), keepdim=True)
+                        state["radius"] = muon_matrix_norms(p.float(), layout)
                     momentum_buffers.append(state["momentum_buffer"])
 
                 torch._foreach_lerp_(momentum_buffers, grads, 1 - momentum)
@@ -565,23 +718,34 @@ class MuonHOptimizer(MuonOptimizer):
                 if lr == 0.0:
                     continue
 
-                ortho = _newton_schulz(
-                    torch.stack(updates),
-                    group["ns_coefficients"],
-                    group["ns_max_batch_elems"],
-                    group["ns_steps"],
-                    group["muon_eps"],
-                )
-
-                for p, direction in zip(params, ortho.unbind(0)):
-                    _hyperball_step(
-                        p,
-                        direction,
-                        self.state[p]["radius"],
-                        lr,
-                        group["hyperball_eps"],
-                        self.hyperball_norms,
-                    )
+                directions = _orthogonalize_updates(updates, group)
+                for index, p in enumerate(params):
+                    radius = self.state[p]["radius"]
+                    norms = self.hyperball_norms
+                    if layout and norms is not None:
+                        norms = {}
+                    offset = 0
+                    for block, target in enumerate(split_heads(p, layout)):
+                        per_head = layout is None or layout[block][1]
+                        block_radius = radius
+                        if layout and len(layout) > 1:
+                            count = target.size(0) if per_head else 1
+                            block_radius = radius.narrow(0, offset, count)
+                            offset += count
+                        ortho, _, _ = directions[block]
+                        _hyperball_step(
+                            target,
+                            ortho[index],
+                            block_radius,
+                            lr,
+                            group["hyperball_eps"],
+                            norms,
+                            (-2, -1) if per_head else (-3, -2, -1),
+                        )
+                    if layout and norms is not None:
+                        self.hyperball_norms[p] = tuple(
+                            torch.cat(pair) for pair in zip(*norms.values())
+                        )
         return loss
 
     def load_state_dict(self, state_dict):
@@ -598,12 +762,15 @@ class MuonHOptimizer(MuonOptimizer):
 
 FALLBACK_OPTIMIZER_REGISTRY = {
     "adamw": AdamWOptimizer,
+    "adamw-mini": AdamWMiniOptimizer,
     "lion": LionOptimizer,
 }
 
 MATRIX_OPTIMIZER_REGISTRY = {
     "adamw": AdamWOptimizer,
     "adamc": AdamCOptimizer,
+    "adamw-mini": AdamWMiniOptimizer,
+    "adamc-mini": AdamCMiniOptimizer,
     "adamh": AdamHOptimizer,
     "lion": LionOptimizer,
     "muonw": MuonOptimizer,
@@ -717,6 +884,8 @@ class CompositeOptimizer:
             if len(saved_groups) != len(groups):
                 raise ValueError(f"checkpoint {role} parameter groups do not match")
             for saved, current in zip(saved_groups, groups):
+                if saved.get("head_layout") != current.get("head_layout"):
+                    raise ValueError(f"checkpoint {role} head layout does not match")
                 if len(saved["params"]) != len(current["params"]) or (
                     "param_names" in saved
                     and "param_names" in current
@@ -741,11 +910,27 @@ def build_optimizer(
     fallback = kwargs["fallback"]
     matrix_name = matrix["optimizer_cls"]
     fallback_name = fallback["optimizer_cls"]
-    correct_matrix_decay = matrix_name in ("adamc", "muonc")
-    selects_matrix = getattr(
-        MATRIX_OPTIMIZER_REGISTRY[matrix_name], "selects_matrix", is_hidden_matrix
-    )
+    matrix_cls = MATRIX_OPTIMIZER_REGISTRY[matrix_name]
+    correct_matrix_decay = issubclass(matrix_cls, (AdamCOptimizer, MuonCOptimizer))
+    selects_matrix = getattr(matrix_cls, "selects_matrix", is_hidden_matrix)
     patterns = [(re.compile(k), k) for k in config.optimizer.lr_mult.keys()]
+    matrix_kwargs = matrix["optimizer_kwargs"].copy()
+    head_layouts = {}
+    qk_pre_head = matrix_kwargs.pop("qk_pre_head", True)
+    v_pre_head = matrix_kwargs.pop("v_pre_head", False)
+    if issubclass(matrix_cls, (MuonOptimizer, AdamWMiniOptimizer)) and (
+        qk_pre_head or v_pre_head
+    ):
+        per_head = {"q": qk_pre_head, "k": qk_pre_head, "v": v_pre_head}
+        for module in model.modules():
+            if not hasattr(module, "head_layouts"):
+                continue
+            for param, widths in module.head_layouts().items():
+                layout = tuple(
+                    (width, per_head[role]) for role, width in widths.items() if width
+                )
+                if any(enabled for _, enabled in layout):
+                    head_layouts[param] = layout
     groups: dict = {}
 
     for param_name, param in model.named_parameters():
@@ -765,6 +950,7 @@ def build_optimizer(
                 is_no_decay,
                 use_corrected_weight_decay,
                 use_matrix_optimizer,
+                head_layouts.get(param),
             ),
             [],
         )
@@ -777,6 +963,7 @@ def build_optimizer(
         is_no_decay,
         use_corrected_weight_decay,
         use_matrix_optimizer,
+        head_layout,
     ), params in groups.items():
         mult = config.optimizer.lr_mult.get(matched, 1.0)
         peak_lr = config.optimizer.lr * mult
@@ -788,6 +975,8 @@ def build_optimizer(
         }
         if is_no_decay:
             group["weight_decay"] = 0.0
+        if head_layout is not None:
+            group["head_layout"] = head_layout
         if use_matrix_optimizer:
             matrix_groups.append(group)
         else:
@@ -798,7 +987,7 @@ def build_optimizer(
         fallback_groups,
         lr=config.optimizer.lr,
         matrix_cls=matrix_name,
-        matrix_kwargs=matrix["optimizer_kwargs"],
+        matrix_kwargs=matrix_kwargs,
         fallback_cls=fallback_name,
         fallback_kwargs=fallback["optimizer_kwargs"],
     )
