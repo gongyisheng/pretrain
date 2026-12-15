@@ -14,6 +14,9 @@ Changing the AdamW fallback betas may lower validation loss relative to the `(0.
 | `qwen3_51m_muonh_b1_0.95_b2_0.95` | 0.95 | 0.95 | 50.93M |
 | `qwen3_51m_muonh_b1_0.95_b2_0.99` | 0.95 | 0.99 | 50.93M |
 | `qwen3_51m_muonh_b1_0.95_b2_0.999` | 0.95 | 0.999 | 50.93M |
+| `qwen3_51m_muonh_b1_0.99_b2_0.95` | 0.99 | 0.95 | 50.93M |
+| `qwen3_51m_muonh_b1_0.99_b2_0.99` | 0.99 | 0.99 | 50.93M |
+| `qwen3_51m_muonh_b1_0.99_b2_0.999` | 0.99 | 0.999 | 50.93M |
 
 The control matches the [MuonH run with Nesterov enabled](../muonh_nesterov/qwen3_51m_muonh_nesterov_on.yaml). MuonH updates the hidden matrices with momentum `0.99` and zero weight decay. AdamW applies weight decay `0.05` to the weight shared by the embedding and LM head, and zero decay to normalization parameters and attention sinks.
 
@@ -28,7 +31,7 @@ nvidia-smi
 CUDA_VISIBLE_DEVICES=0 bash experiments/muonh_b1_b2/run.sh
 ```
 
-The launcher runs all six pairs sequentially and forwards CLI overrides to each run. Each config has its own directory under `checkpoints/muonh_b1_b2/` and a distinct run name in the W&B project `pretrain-muonh-b1-b2`.
+The launcher runs all nine pairs sequentially and forwards CLI overrides to each run. Each config has its own directory under `checkpoints/muonh_b1_b2/` and a distinct run name in the W&B project `pretrain-muonh-b1-b2`.
 
 ## Results
 
@@ -40,6 +43,9 @@ The launcher runs all six pairs sequentially and forwards CLI overrides to each 
 | 0.95 | 0.95 | — | — | Pending |
 | 0.95 | 0.99 | — | — | Pending |
 | 0.95 | 0.999 | — | — | Pending |
+| 0.99 | 0.95 | — | — | Pending |
+| 0.99 | 0.99 | — | — | Pending |
+| 0.99 | 0.999 | — | — | Pending |
 
 ## Notes
 
