@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run the AdamW beta1/beta2 sweep.
-# Usage: nohup bash experiments/adamw_b1_b2/run.sh > logs/adamw_b1_b2.log 2>&1 &
+# Usage: nohup bash experiments/adamw_b1_b2/run_coarse.sh > logs/adamw_b1_b2_coarse.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."

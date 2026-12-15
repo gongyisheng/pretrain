@@ -8,43 +8,38 @@ AdamW's first- and second-moment decay rates affect optimization speed and stabi
 
 | Config | β₁ | β₂ | Approx. parameters |
 |---|---:|---:|---:|
-| `qwen3_51m_adamw_b1_0.8_b2_0.9` | 0.8 | 0.9 | 50.93M |
-| `qwen3_51m_adamw_b1_0.8_b2_0.95` | 0.8 | 0.95 | 50.93M |
-| `qwen3_51m_adamw_b1_0.8_b2_0.99` | 0.8 | 0.99 | 50.93M |
-| `qwen3_51m_adamw_b1_0.8_b2_0.999` | 0.8 | 0.999 | 50.93M |
-| `qwen3_51m_adamw_b1_0.9_b2_0.9` | 0.9 | 0.9 | 50.93M |
 | `qwen3_51m_adamw_b1_0.9_b2_0.95` | 0.9 | 0.95 | 50.93M |
 | `qwen3_51m_adamw_b1_0.9_b2_0.99` | 0.9 | 0.99 | 50.93M |
 | `qwen3_51m_adamw_b1_0.9_b2_0.999` | 0.9 | 0.999 | 50.93M |
-| `qwen3_51m_adamw_b1_0.95_b2_0.9` | 0.95 | 0.9 | 50.93M |
 | `qwen3_51m_adamw_b1_0.95_b2_0.95` | 0.95 | 0.95 | 50.93M |
 | `qwen3_51m_adamw_b1_0.95_b2_0.99` | 0.95 | 0.99 | 50.93M |
 | `qwen3_51m_adamw_b1_0.95_b2_0.999` | 0.95 | 0.999 | 50.93M |
-| `qwen3_51m_adamw_b1_0.99_b2_0.9` | 0.99 | 0.9 | 50.93M |
 | `qwen3_51m_adamw_b1_0.99_b2_0.95` | 0.99 | 0.95 | 50.93M |
 | `qwen3_51m_adamw_b1_0.99_b2_0.99` | 0.99 | 0.99 | 50.93M |
 | `qwen3_51m_adamw_b1_0.99_b2_0.999` | 0.99 | 0.999 | 50.93M |
 
-All runs use dense Qwen3 51M on OpenWebText with the custom 50K BPE tokenizer and a 1% validation split. They preserve the AdamW baseline: sequence length 1024, effective batch size 256 (batch size 16 × accumulation 16), 50,000 steps, 13.1072B tokens, bf16, gradient clipping 1.0, weight decay 0.1, and a cosine schedule from `5e-4` to `5e-5` with 1,500 warmup steps. Evaluation runs every 100 steps for 100 batches; checkpoints run every 5,000 steps.
+All runs use dense Qwen3 51M on OpenWebText with the custom 50K BPE tokenizer and a 1% validation split. Each full run trains for 50,000 steps (13.1072B tokens) in bf16 with a sequence length of 1,024 and an effective batch size of 256 (batch size 16 × 16 accumulation steps).
+
+The learning rate warms up to `1e-2` over 1,500 steps, then follows a cosine decay to `1e-5`. Both AdamW groups use weight decay `0.05`. Training clips gradients at 1.0, evaluates on 100 batches every 100 steps, and saves a checkpoint every 5,000 steps.
 
 ## Run
 
-The runner executes all 16 pairs sequentially and forwards CLI arguments to each run. Checkpoints go under `checkpoints/adamw_b1_b2/`; W&B runs use the `pretrain-adamw-b1-b2` project.
+The coarse sweep runs all nine pairs sequentially and forwards CLI arguments to each run. It saves checkpoints under `checkpoints/adamw_b1_b2/` and logs to the `pretrain-adamw-b1-b2` W&B project.
 
-Check GPU usage, then choose a free device:
+Check GPU usage and replace `0` with the index of a free device.
 
 ```bash
 nvidia-smi
-CUDA_VISIBLE_DEVICES=0 bash experiments/adamw_b1_b2/run.sh
+CUDA_VISIBLE_DEVICES=0 bash experiments/adamw_b1_b2/run_coarse.sh
 ```
 
-For a 10k-step screen that keeps the 50k-step cosine schedule, pass an early-stop override:
+To screen each pair for 10,000 steps while keeping the 50,000-step cosine schedule, pass an early-stop override.
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 bash experiments/adamw_b1_b2/run.sh --training.early_stop=10000
+CUDA_VISIBLE_DEVICES=0 bash experiments/adamw_b1_b2/run_coarse.sh --training.early_stop=10000
 ```
 
-Run full configurations or individual finalists from scratch by invoking their YAML directly:
+To train one pair from scratch, pass its YAML file directly to the trainer.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 uv run python scripts/train.py \
@@ -55,19 +50,12 @@ CUDA_VISIBLE_DEVICES=0 uv run python scripts/train.py \
 
 | β₁ | β₂ | Final validation loss | Final validation BPB | Status |
 |---:|---:|---:|---:|---|
-| 0.8 | 0.9 | — | — | Pending |
-| 0.8 | 0.95 | — | — | Pending |
-| 0.8 | 0.99 | — | — | Pending |
-| 0.8 | 0.999 | — | — | Pending |
-| 0.9 | 0.9 | — | — | Pending |
 | 0.9 | 0.95 | — | — | Pending |
 | 0.9 | 0.99 | — | — | Pending |
 | 0.9 | 0.999 | — | — | Pending |
-| 0.95 | 0.9 | — | — | Pending |
 | 0.95 | 0.95 | — | — | Pending |
 | 0.95 | 0.99 | — | — | Pending |
 | 0.95 | 0.999 | — | — | Pending |
-| 0.99 | 0.9 | — | — | Pending |
 | 0.99 | 0.95 | — | — | Pending |
 | 0.99 | 0.99 | — | — | Pending |
 | 0.99 | 0.999 | — | — | Pending |
