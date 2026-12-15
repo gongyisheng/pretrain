@@ -5,8 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-beta1s=(0.8 0.9 0.95 0.99)
-beta2s=(0.9 0.95 0.99 0.999)
+beta1s=(0.9 0.95 0.99)
+beta2s=(0.95 0.99 0.999)
 
 for beta1 in "${beta1s[@]}"; do
     for beta2 in "${beta2s[@]}"; do
