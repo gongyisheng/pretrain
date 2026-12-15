@@ -1,6 +1,6 @@
 #!/bin/bash
-# Sweep AdamW epsilon for both matrix and fallback parameters.
-# Usage: nohup bash experiments/adamw_eps/run.sh > logs/adamw_eps.log 2>&1 &
+# Sweep a shared AdamW epsilon for matrix and fallback parameters.
+# Usage: nohup bash experiments/adamw_eps/run_coarse.sh > logs/adamw_eps_coarse.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
