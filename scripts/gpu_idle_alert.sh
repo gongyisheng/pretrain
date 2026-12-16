@@ -1,22 +1,16 @@
 #!/bin/bash
-# Monitor GPU utilization and email when the GPU goes idle. Intended as a cronjob.
-#
-# Idle = every GPU stays at/below UTIL_THRESHOLD across all samples (sustained
-# over ~10 min by default, so between-step dips and checkpoint saves during
-# training don't trigger a false alarm).
-#
-# To avoid spamming on every cron tick, a state file debounces: an email is sent
-# once on the busy -> idle transition and re-armed once the GPU is busy again.
+# Monitor each GPU independently and email once per idle period.
+# A GPU is idle when every sample stays at or below the threshold (~10 min).
 #
 # Config via env vars (defaults in parens):
+#   GPU_IDLE_INDEX           monitor only this GPU index (auto-detect all)
 #   GPU_IDLE_UTIL_THRESHOLD  utilization % at/below which a GPU counts as idle (5)
 #   GPU_IDLE_SAMPLES         number of samples that must all be idle (60)
 #   GPU_IDLE_INTERVAL        seconds between samples (10)
-#   GPU_IDLE_STATE_FILE      debounce state file (/tmp/gpu_idle_alert.state)
-#   GPU_IDLE_NOTIFY_BUSY     if "1", also email when GPU returns to busy (0)
+#   GPU_IDLE_STATE_FILE      state file base, suffixed with .<index> (/tmp/gpu_idle_alert.state)
+#   GPU_IDLE_NOTIFY_BUSY     if "1", also email when a GPU returns to busy (0)
 #
-# Cron example (every 15 min so an idle run's ~10 min sampling window can't
-# overlap the next tick; logs output):
+# Cron example for all GPUs (set GPU_IDLE_INDEX=1 before the command for GPU 1 only):
 #   */15 * * * * /home/yisheng/Documents/pretrain/scripts/gpu_idle_alert.sh >> /tmp/gpu_idle_alert.log 2>&1
 set -euo pipefail
 
@@ -36,25 +30,6 @@ if ! command -v nvidia-smi >/dev/null 2>&1; then
     exit 1
 fi
 
-# Sample max utilization across all GPUs, SAMPLES times. Idle only if every
-# sample's busiest GPU is at/below the threshold.
-idle=1
-max_util=0
-for ((i = 0; i < SAMPLES; i++)); do
-    if [ "$i" -gt 0 ]; then sleep "$INTERVAL"; fi
-    # Highest utilization among all GPUs for this sample.
-    sample_max=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits \
-        | awk 'BEGIN{m=0} {v=$1+0; if (v>m) m=v} END{print m}')
-    if [ "$sample_max" -gt "$max_util" ]; then max_util=$sample_max; fi
-    if [ "$sample_max" -gt "$UTIL_THRESHOLD" ]; then
-        idle=0
-        break
-    fi
-done
-
-prev_state="busy"
-if [ -f "$STATE_FILE" ]; then prev_state=$(cat "$STATE_FILE"); fi
-
 send_email() {
     # Prefer the project's uv env; fall back to plain python3.
     if command -v uv >/dev/null 2>&1; then
@@ -64,25 +39,71 @@ send_email() {
     fi
 }
 
-if [ "$idle" -eq 1 ]; then
-    log "GPU idle (max util ${max_util}% over ${SAMPLES} samples, threshold ${UTIL_THRESHOLD}%)."
-    if [ "$prev_state" != "idle" ]; then
-        host=$(hostname)
-        body=$(printf 'Host: %s\nMax GPU utilization: %s%%\nThreshold: %s%%\nSamples: %s @ %ss\nTime: %s\n\n%s' \
-            "$host" "$max_util" "$UTIL_THRESHOLD" "$SAMPLES" "$INTERVAL" "$(date)" \
-            "$(nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader)")
-        send_email "[$host] GPU is IDLE" "$body" && log "Idle alert sent."
-        echo "idle" > "$STATE_FILE"
-    else
-        log "Already alerted for this idle period; skipping email."
+monitor_gpu() {
+    local gpu_index=$1
+    local state_file="$STATE_FILE.$gpu_index"
+    local sample utilization max_util=0 prev_state=busy host details body
+
+    if [[ ! $gpu_index =~ ^(0|[1-9][0-9]*)$ ]]; then
+        log "Invalid GPU index '$gpu_index'."
+        return 1
     fi
-else
-    log "GPU busy (max util ${max_util}% > threshold ${UTIL_THRESHOLD}%)."
-    if [ "$prev_state" = "idle" ] && [ "$NOTIFY_BUSY" = "1" ]; then
-        host=$(hostname)
-        send_email "[$host] GPU is BUSY again" \
-            "Host: $host"$'\n'"Max GPU utilization: ${max_util}%"$'\n'"Time: $(date)" \
-            && log "Busy alert sent."
+
+    for ((sample = 0; sample < SAMPLES; sample++)); do
+        if (( sample > 0 )); then sleep "$INTERVAL"; fi
+        if ! utilization=$(nvidia-smi -i "$gpu_index" --query-gpu=utilization.gpu --format=csv,noheader,nounits) ||
+            [[ ! $utilization =~ ^[0-9]+$ ]]; then
+            log "Failed to read GPU $gpu_index utilization: $utilization"
+            return 1
+        fi
+        if (( utilization > max_util )); then max_util=$utilization; fi
+        if (( max_util > UTIL_THRESHOLD )); then break; fi
+    done
+
+    if [[ -f $state_file ]]; then prev_state=$(<"$state_file"); fi
+    if (( max_util > UTIL_THRESHOLD )); then
+        log "GPU $gpu_index busy (max util ${max_util}% > threshold ${UTIL_THRESHOLD}%)."
+        echo "busy" > "$state_file"
+        if [[ $prev_state == idle && $NOTIFY_BUSY == 1 ]]; then
+            host=$(hostname)
+            printf -v body 'Host: %s\nGPU: %s\nMax GPU utilization: %s%%\nTime: %s' \
+                "$host" "$gpu_index" "$max_util" "$(date)"
+            send_email "[$host] GPU $gpu_index is BUSY again" "$body"
+            log "GPU $gpu_index busy alert sent."
+        fi
+        return
     fi
-    echo "busy" > "$STATE_FILE"
+
+    log "GPU $gpu_index idle (max util ${max_util}% over ${SAMPLES} samples, threshold ${UTIL_THRESHOLD}%)."
+    if [[ $prev_state == idle ]]; then
+        log "GPU $gpu_index already alerted for this idle period; skipping email."
+        return
+    fi
+
+    host=$(hostname)
+    details=$(nvidia-smi -i "$gpu_index" --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader)
+    printf -v body 'Host: %s\nMax GPU utilization: %s%%\nThreshold: %s%%\nSamples: %s @ %ss\nTime: %s\n\n%s' \
+        "$host" "$max_util" "$UTIL_THRESHOLD" "$SAMPLES" "$INTERVAL" "$(date)" "$details"
+    send_email "[$host] GPU $gpu_index is IDLE" "$body"
+    echo "idle" > "$state_file"
+    log "GPU $gpu_index idle alert sent."
+}
+
+if [[ -n ${GPU_IDLE_INDEX:-} ]]; then
+    monitor_gpu "$GPU_IDLE_INDEX"
+    exit
 fi
+
+# Sample all GPUs concurrently so the idle window stays the same length.
+gpu_indices=$(nvidia-smi --query-gpu=index --format=csv,noheader,nounits)
+pids=()
+while read -r gpu_index; do
+    monitor_gpu "$gpu_index" &
+    pids+=("$!")
+done <<< "$gpu_indices"
+
+status=0
+for pid in "${pids[@]}"; do
+    wait "$pid" || status=1
+done
+exit "$status"
