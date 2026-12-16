@@ -2,68 +2,64 @@
 
 ## Hypothesis
 
-MuonC's best weight-decay coefficient may differ from `0.1` for Qwen3 51M at 200k steps with attention sinks and an effective batch size of 256.
+The best weight decay for MuonC hidden matrices may depend on the AdamW fallback decay. The coarse sweep fixes AdamW decay at 0.1. The fine sweep tests all nine combinations of three MuonC and three AdamW decay values.
 
 ## Setup
 
-| Config | Weight decay | Approx. parameters |
-|---|---:|---:|
-| `qwen3_51m_muonc_wd_0` | 0 | 50.93M |
-| `qwen3_51m_muonc_wd_0.01` | 0.01 | 50.93M |
-| `qwen3_51m_muonc_wd_0.02` | 0.02 | 50.93M |
-| `qwen3_51m_muonc_wd_0.05` | 0.05 | 50.93M |
-| `qwen3_51m_muonc_wd_0.1` | 0.1 | 50.93M |
-| `qwen3_51m_muonc_wd_0.2` | 0.2 | 50.93M |
-| `qwen3_51m_muonc_wd_0.5` | 0.5 | 50.93M |
-| `qwen3_51m_muonc_wd_1` | 1 | 50.93M |
+| Sweep | Config | MuonC matrix decay | AdamW fallback decay | Runs | Parameters |
+|---|---|---|---|---:|---:|
+| Coarse | `qwen3_51m_muonc_wd_<matrix>.yaml` | 0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1 | 0.1 | 8 | 50.93M |
+| Fine | `qwen3_51m_muonc_matrix_wd_<matrix>_fallback_wd_<fallback>.yaml` | 0.1, 0.2, 0.5 | 0.05, 0.1, 0.2 | 9 | 50.93M |
 
-Model, data, training, scheduler, logging cadence, and seed match the [AdamC weight-decay sweep](../adamc_weight_decay/), with separate output identifiers. The model uses dense Qwen3 51M, GQA (8 query heads, 4 KV heads), QK normalization, and explicit attention sinks (`attn_sink: true`). Data is OpenWebText with the custom 50K BPE tokenizer and a 1% validation split; seed is 42.
+All runs train dense Qwen3 51M on OpenWebText with the custom 50K BPE tokenizer, a 1% validation split, and seed 42. The model uses eight layers, GQA with eight query heads and four KV heads, QK normalization, and attention sinks.
 
-The `muonadam` optimizer combines MuonC for hidden matrices with AdamW for remaining parameters. MuonC uses momentum `0.95`, Nesterov updates, `match_rms_adamw` learning-rate adjustment, and ε `1e-8`. AdamW uses β₁/β₂ `(0.9, 0.99)` and ε `1e-8`; β₂ belongs to the AdamW companion, not MuonC.
-
-All configurations use sequence length 1024, batch size 16, gradient accumulation 16, effective batch size 256, 262,144 tokens per update, 200,000 updates, and 52.4288B tokens total. Training uses CUDA, bf16, whole-model compilation, gradient clipping 1.0, and cosine scheduling from `2.5e-4` to `2.5e-5` with 6,000 warmup steps. Evaluation runs every 100 steps for 100 batches, checkpoints every 20,000 steps, and logging every 50 steps.
+- MuonC uses momentum 0.99, Nesterov updates, `match_rms_adamw`, and ε = 1e-8. AdamW uses β₁ = 0.9, β₂ = 0.99, and ε = 1e-8.
+- Each update processes 16 sequences × 16 accumulation steps × 1,024 tokens. Each run trains for 50,000 updates (13.1072B tokens) with bf16, whole-model compilation, and gradient clipping at 1.0.
+- The learning rate warms up to `1e-2` over 1,500 steps and follows a cosine schedule down to `1e-5`.
+- Training logs every 10 steps, evaluates on 100 batches every 100 steps, and saves a checkpoint every 5,000 steps.
 
 ## Run
 
-The launcher runs all eight coefficients sequentially and forwards CLI arguments to each run. Checkpoints go under `checkpoints/muonc_weight_decay/`; W&B uses project `pretrain-muonc-weight-decay` and run names `qwen3-51m-muonc-wd-<value>`.
-
-Check GPU usage and choose a free device; these examples use device 0:
+Run from the repository root. Check `nvidia-smi` and replace GPU 0 with a free device if needed.
 
 ```bash
 nvidia-smi
-CUDA_VISIBLE_DEVICES=0 bash experiments/muonc_weight_decay/run.sh
+CUDA_VISIBLE_DEVICES=0 nohup bash experiments/muonc_weight_decay/run_fine.sh > logs/muonc_weight_decay_fine.log 2>&1 &
 ```
 
-For a 10k-step screen retaining the 200k-step cosine schedule:
+To run the original eight configurations separately, use the coarse launcher.
 
 ```bash
-nvidia-smi
-CUDA_VISIBLE_DEVICES=0 bash experiments/muonc_weight_decay/run.sh --training.early_stop=10000
+CUDA_VISIBLE_DEVICES=0 nohup bash experiments/muonc_weight_decay/run_coarse.sh > logs/muonc_weight_decay_coarse.log 2>&1 &
 ```
 
-Run an individual configuration from scratch:
+Each launcher runs its configurations sequentially and forwards CLI arguments to every run. Append `--training.early_stop=10000` after the script name for a 10,000-step screen that retains the 50,000-step schedule.
 
-```bash
-nvidia-smi
-CUDA_VISIBLE_DEVICES=0 uv run python scripts/train.py \
-  --config experiments/muonc_weight_decay/qwen3_51m_muonc_wd_0.1.yaml
-```
+Each config has its own directory under `checkpoints/muonc_weight_decay/` and a distinct run name in the W&B project `pretrain-muonc-weight-decay`.
 
 ## Results
 
-| Weight decay | Final validation loss | Final validation BPB | Status |
-|---:|---:|---:|---|
-| 0 | — | — | Pending |
-| 0.01 | — | — | Pending |
-| 0.02 | — | — | Pending |
-| 0.05 | — | — | Pending |
-| 0.1 | — | — | Pending |
-| 0.2 | — | — | Pending |
-| 0.5 | — | — | Pending |
-| 1 | — | — | Pending |
+| Sweep | Matrix decay | Fallback decay | Final validation loss | Final validation BPB | Status |
+|---|---:|---:|---:|---:|---|
+| Coarse | 0 | 0.1 | — | — | Pending |
+| Coarse | 0.01 | 0.1 | — | — | Pending |
+| Coarse | 0.02 | 0.1 | — | — | Pending |
+| Coarse | 0.05 | 0.1 | — | — | Pending |
+| Coarse | 0.1 | 0.1 | — | — | Pending |
+| Coarse | 0.2 | 0.1 | — | — | Pending |
+| Coarse | 0.5 | 0.1 | — | — | Pending |
+| Coarse | 1 | 0.1 | — | — | Pending |
+| Fine | 0.1 | 0.05 | — | — | Pending |
+| Fine | 0.1 | 0.1 | — | — | Pending |
+| Fine | 0.1 | 0.2 | — | — | Pending |
+| Fine | 0.2 | 0.05 | — | — | Pending |
+| Fine | 0.2 | 0.1 | — | — | Pending |
+| Fine | 0.2 | 0.2 | — | — | Pending |
+| Fine | 0.5 | 0.05 | — | — | Pending |
+| Fine | 0.5 | 0.1 | — | — | Pending |
+| Fine | 0.5 | 0.2 | — | — | Pending |
 
 ## Notes
 
-- The shared weight-decay coefficient applies to both decayed optimizer branches. Only MuonC hidden matrices receive corrected decay scaled by `lr / max_lr`; the AdamW companion uses ordinary AdamW decay. No-decay parameter groups remain exempt.
-- Checkpoints every 20,000 steps intentionally match the 200k-step regime instead of the general experiment default of 5,000.
-- Compare validation loss and BPB at equal token counts. A 10k-step screen follows the prefix of the full 200k-step schedule; train selected finalists from scratch to 200k steps.
+- MuonC scales matrix decay by `lr / max_lr`. AdamW applies standard decay to the tied embedding weights. Parameters in no-decay groups remain exempt.
+- The fine runs with fallback decay 0.1 repeat the corresponding coarse settings. Compare validation loss and bits per byte (BPB) at equal token counts.
