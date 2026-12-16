@@ -30,10 +30,7 @@ def grouped_mm_eager(a, b, offs, bias=None):
     return grouped_mm(a, b, offs, bias=bias, backend="eager")
 
 
-ACT_NAMES = [n for n, e in ACT_REGISTRY.items() if not e.gated]
-GATED_ACT_NAMES = [n for n, e in ACT_REGISTRY.items() if e.gated]
-# One unary / one gated name, for tests that only need to cross the arity split.
-ARITY_PAIR = ["silu", "swiglu"]
+ACTIVATIONS = list(ACT_REGISTRY)
 
 
 # ---------------------------------------------------------------------------
@@ -51,39 +48,32 @@ def test_mlp_registry():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("activation_cls", ARITY_PAIR)
-def test_dense_output_shape(activation_cls):
+@pytest.mark.parametrize("activation", ACTIVATIONS)
+def test_dense_output_shape(activation):
     blk = DenseMLPBlock(
         d_model=64,
         intermediate_size=128,
-        activation_cls=activation_cls,
+        activation_cls=activation,
         dropout=0.0,
     )
     x = torch.randn(2, 16, 64)
     out, aux = blk(x)
     assert out.shape == (2, 16, 64)
+    assert aux is None
 
 
-def test_dense_returns_none_aux():
-    blk = DenseMLPBlock(d_model=64, intermediate_size=128, activation_cls="swiglu")
-    out, aux = blk(torch.randn(2, 8, 64))
-    assert out.shape == (2, 8, 64) and aux is None
-
-
-@pytest.mark.parametrize("activation_cls", ARITY_PAIR)
-def test_dense_default_bias_is_false(activation_cls):
-    blk = DenseMLPBlock(
-        d_model=64, intermediate_size=128, activation_cls=activation_cls
-    )
+@pytest.mark.parametrize("activation", ACTIVATIONS)
+def test_dense_default_bias_is_false(activation):
+    blk = DenseMLPBlock(d_model=64, intermediate_size=128, activation_cls=activation)
     assert blk.up_proj.bias is None
     assert not blk.gated or blk.gate_proj.bias is None
     assert blk.down_proj.bias is None
 
 
-@pytest.mark.parametrize("activation_cls", ARITY_PAIR)
-def test_dense_bias_true_adds_biases(activation_cls):
+@pytest.mark.parametrize("activation", ACTIVATIONS)
+def test_dense_bias_true_adds_biases(activation):
     blk = DenseMLPBlock(
-        d_model=64, intermediate_size=128, activation_cls=activation_cls, bias=True
+        d_model=64, intermediate_size=128, activation_cls=activation, bias=True
     )
     assert blk.up_proj.bias is not None
     assert not blk.gated or blk.gate_proj.bias is not None
@@ -115,18 +105,22 @@ TIGHT_LIMITS = {
 }
 
 
-@pytest.mark.parametrize("activation_cls", ARITY_PAIR)
+@pytest.mark.parametrize("activation", ACTIVATIONS)
 @pytest.mark.parametrize("block_cls,extra", ACT_LIMIT_BLOCKS)
-def test_act_limit(block_cls, extra, activation_cls):
+def test_act_limit(block_cls, extra, activation):
     """A limit above the data is a no-op; a tight one bounds the pre-activation."""
     torch.manual_seed(0)
-    gated = ACT_REGISTRY[activation_cls].gated
-    common = dict(
-        d_model=64, intermediate_size=128, activation_cls=activation_cls, **extra
-    )
+    gated = ACT_REGISTRY[activation].gated
+    common = dict(d_model=64, intermediate_size=128, activation_cls=activation, **extra)
     # x is scaled so the projection output reliably exceeds the tight limit
     x = torch.randn(2, 16, 64) * 8
     unbounded = block_cls(**common)
+    if isinstance(unbounded, SparseMoEBlock):
+        with torch.no_grad():
+            torch.nn.init.normal_(unbounded.expert_up, std=0.02)
+            if gated:
+                torch.nn.init.normal_(unbounded.expert_gate, std=0.02)
+            torch.nn.init.normal_(unbounded.expert_down, std=0.02)
     loose = block_cls(**common, activation_kwargs={"act_limit": LOOSE_LIMITS[gated]})
     tight = block_cls(**common, activation_kwargs={"act_limit": TIGHT_LIMITS[gated]})
     loose.load_state_dict(unbounded.state_dict())
@@ -141,32 +135,32 @@ def test_act_limit(block_cls, extra, activation_cls):
     assert not torch.allclose(base, out)
 
 
-@pytest.mark.parametrize("activation_cls", ARITY_PAIR)
-def test_dense_activation_kwargs_precision(activation_cls):
-    """The block's forward equals the raw activation applied to clamped, shifted
-    projections -- i.e. activation_kwargs reach the activation intact."""
+@pytest.mark.parametrize("activation", ACTIVATIONS)
+def test_dense_activation_kwargs_precision(activation):
+    """The block matches the activation applied to clamped, shifted projections."""
     torch.manual_seed(0)
-    gated = ACT_REGISTRY[activation_cls].gated
-    act_kwargs = {"alpha": 1.702, "act_limit": TIGHT_LIMITS[gated]}
+    act, gated = ACT_REGISTRY[activation]
+    limits = TIGHT_LIMITS[gated]
+    alpha_kwargs = (
+        {"alpha": 1.702} if activation in ("silu", "silu2", "swiglu", "swiglu2") else {}
+    )
+    activation_kwargs = {**alpha_kwargs, "act_limit": limits}
+    up_shift = 1.0
     if gated:
-        act_kwargs["up_shift"] = 1.0
+        activation_kwargs["up_shift"] = up_shift
     blk = DenseMLPBlock(
         d_model=64,
         intermediate_size=128,
-        activation_cls=activation_cls,
-        activation_kwargs=act_kwargs,
+        activation_cls=activation,
+        activation_kwargs=activation_kwargs,
     )
     x = torch.randn(2, 16, 64) * 8
-    # the unbound registry entry, so the reference clamps and shifts explicitly
+    up = blk.up_proj(x).clamp(**limits["up"])
     if gated:
-        act = ACT_REGISTRY["swiglu"].fn
-        gate, up = blk.gate_proj(x), blk.up_proj(x)
-        # gate clamped above only, up clamped symmetrically (DeepSeek-V4)
-        gate, up = gate.clamp(max=1.0), up.clamp(-1.0, 1.0) + 1.0
-        hidden = act(gate, up, alpha=1.702)
+        gate = blk.gate_proj(x).clamp(**limits["gate"])
+        hidden = act(gate, up + up_shift, **alpha_kwargs)
     else:
-        act = ACT_REGISTRY["silu"].fn
-        hidden = act(blk.up_proj(x).clamp(-1.0, 1.0), alpha=1.702)
+        hidden = act(up, **alpha_kwargs)
     ref = blk.down_proj(hidden)
     # same ops in the same order, so the match is exact
     assert torch.equal(blk(x)[0], ref)
@@ -203,34 +197,16 @@ def test_dense_compute_flops_gated_bias():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("activation_cls", ACT_NAMES)
-@pytest.mark.parametrize("dtype,atol", SIMPLE_DTYPES)
-def test_dense_ungated_matches_ref(activation_cls, dtype, atol):
+@pytest.mark.parametrize("activation", ACTIVATIONS)
+@pytest.mark.parametrize("dtype_case", SIMPLE_DTYPES)
+def test_dense_precision(activation, dtype_case):
     torch.manual_seed(0)
+    dtype, atol = dtype_case
+    gated = ACT_REGISTRY[activation].gated
     blk = DenseMLPBlock(
         d_model=64,
-        intermediate_size=256,
-        activation_cls=activation_cls,
-        dropout=0.0,
-    ).to(dtype)
-    blk.eval()
-    x = torch.randn(2, 16, 64, dtype=dtype)
-    out, _ = blk(x)
-    out_ref = dense_mlp_ref(
-        x, blk.down_proj, activation_cls=activation_cls, up_proj=blk.up_proj
-    )
-    assert out.dtype == dtype
-    assert torch.allclose(out, out_ref, atol=atol)
-
-
-@pytest.mark.parametrize("activation_cls", GATED_ACT_NAMES)
-@pytest.mark.parametrize("dtype,atol", SIMPLE_DTYPES)
-def test_dense_gated_matches_ref(activation_cls, dtype, atol):
-    torch.manual_seed(0)
-    blk = DenseMLPBlock(
-        d_model=64,
-        intermediate_size=128,
-        activation_cls=activation_cls,
+        intermediate_size=128 if gated else 256,
+        activation_cls=activation,
         dropout=0.0,
     ).to(dtype)
     blk.eval()
@@ -239,9 +215,9 @@ def test_dense_gated_matches_ref(activation_cls, dtype, atol):
     out_ref = dense_mlp_ref(
         x,
         blk.down_proj,
-        activation_cls=activation_cls,
+        activation_cls=activation,
         up_proj=blk.up_proj,
-        gate_proj=blk.gate_proj,
+        gate_proj=blk.gate_proj if gated else None,
     )
     assert out.dtype == dtype
     assert torch.allclose(out, out_ref, atol=atol)
@@ -725,8 +701,8 @@ def test_sparse_moe_no_shared_experts_by_default():
 
 
 @pytest.mark.parametrize("n_shared_experts", [1, 2])
-@pytest.mark.parametrize("activation_cls", ARITY_PAIR)
-def test_sparse_moe_shared_expert_width_and_shape(n_shared_experts, activation_cls):
+@pytest.mark.parametrize("activation", ACTIVATIONS)
+def test_sparse_moe_shared_expert_width_and_shape(n_shared_experts, activation):
     inter = 128
     block = SparseMoEBlock(
         d_model=64,
@@ -734,9 +710,9 @@ def test_sparse_moe_shared_expert_width_and_shape(n_shared_experts, activation_c
         n_routed_experts=4,
         n_routed_experts_per_token=2,
         n_shared_experts=n_shared_experts,
-        activation_cls=activation_cls,
+        activation_cls=activation,
     )
-    gated = ACT_REGISTRY[activation_cls].gated
+    gated = ACT_REGISTRY[activation].gated
     assert block.shared_expert is not None
     expected = n_shared_experts * inter
     assert block.shared_expert.up_proj.weight.shape[0] == expected
@@ -932,14 +908,11 @@ def test_moe_router_matches_ref_under_saturation(dtype, atol):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "activation_cls",
-    ["swiglu", "swiglu2", "gelu", "silu2", "relu"],
-)
+@pytest.mark.parametrize("activation", ACTIVATIONS)
 @pytest.mark.parametrize("dtype,atol", COMPOUND_DTYPES)
-def test_sparse_moe_block_matches_ref(activation_cls, dtype, atol):
+def test_sparse_moe_block_matches_ref(activation, dtype, atol):
     torch.manual_seed(0)
-    gated = ACT_REGISTRY[activation_cls].gated
+    gated = ACT_REGISTRY[activation].gated
     d_model, inter, n_routed_experts, k = 64, 32, 4, 2
     block = SparseMoEBlock(
         d_model=d_model,
@@ -947,7 +920,7 @@ def test_sparse_moe_block_matches_ref(activation_cls, dtype, atol):
         n_routed_experts=n_routed_experts,
         n_routed_experts_per_token=k,
         dropout=0.0,
-        activation_cls=activation_cls,
+        activation_cls=activation,
         router_score_fn="softmax",
         aux_loss_coef=1.0,  # ref returns unscaled aux; coef=1.0 keeps parity
     )
@@ -966,7 +939,7 @@ def test_sparse_moe_block_matches_ref(activation_cls, dtype, atol):
         block.router.gate.weight,
         block.expert_down,
         n_routed_experts_per_token=k,
-        activation_cls=activation_cls,
+        activation_cls=activation,
         normalize=True,
         expert_up=block.expert_up,
         expert_gate=block.expert_gate if gated else None,
@@ -1033,19 +1006,14 @@ def test_sparse_moe_block_matches_hf_qwen3_moe():
 
 # counts cover an empty group in interior, leading, and trailing positions.
 @pytest.mark.parametrize("counts", [[5, 0, 7, 4], [0, 5, 7, 4], [5, 7, 4, 0]])
-@pytest.mark.parametrize(
-    "activation_cls",
-    ["swiglu", "swiglu2", "gelu", "silu2"],
-)
+@pytest.mark.parametrize("activation", ACTIVATIONS)
 @pytest.mark.parametrize("use_bias", [False, True])
 @pytest.mark.parametrize("dtype,atol", COMPOUND_DTYPES)
-def test_grouped_mlp_matches_per_group_loop(
-    activation_cls, use_bias, dtype, atol, counts
-):
+def test_grouped_mlp_matches_per_group_loop(activation, use_bias, dtype, atol, counts):
     torch.manual_seed(0)
     E, D, inter = 4, 16, 32
     R = sum(counts)
-    act, gated = ACT_REGISTRY[activation_cls]
+    act, gated = ACT_REGISTRY[activation]
 
     x = torch.randn(R, D, dtype=dtype)
     w_up = torch.randn(E, inter, D, dtype=dtype) * 0.1
@@ -1096,13 +1064,13 @@ def test_grouped_mlp_matches_per_group_loop(
 
 
 @cuda_only
-@pytest.mark.parametrize("activation_cls", ["swiglu", "gelu"])
-def test_grouped_mlp_compiled_matches_eager_cuda_bf16(activation_cls):
+@pytest.mark.parametrize("activation", ACTIVATIONS)
+def test_grouped_mlp_compiled_matches_eager_cuda_bf16(activation):
     torch.manual_seed(0)
     E, D, inter = 4, 16, 32
     counts = [5, 0, 7, 4]  # includes an empty group
     R = sum(counts)
-    act, gated = ACT_REGISTRY[activation_cls]
+    act, gated = ACT_REGISTRY[activation]
     x = torch.randn(R, D, device="cuda", dtype=torch.bfloat16)
     w_up = torch.randn(E, inter, D, device="cuda", dtype=torch.bfloat16) * 0.1
     w_gate = (
@@ -1113,22 +1081,23 @@ def test_grouped_mlp_compiled_matches_eager_cuda_bf16(activation_cls):
     w_down = torch.randn(E, D, inter, device="cuda", dtype=torch.bfloat16) * 0.1
     offs = torch.tensor(counts, device="cuda").cumsum(0).to(torch.int32)
     eager = grouped_mlp(x, w_up, w_down, act, offs, w_gate=w_gate)
+    torch.compiler.reset()
     compiled = torch.compile(grouped_mlp)(x, w_up, w_down, act, offs, w_gate=w_gate)
     assert compiled.dtype == torch.bfloat16
     assert torch.allclose(compiled, eager, atol=1e-2)
 
 
-@pytest.mark.parametrize("activation_cls", ["swiglu", "gelu"])
-def test_sparse_moe_dropless_handles_empty_expert_and_bias(activation_cls):
+@pytest.mark.parametrize("activation", ACTIVATIONS)
+def test_sparse_moe_dropless_handles_empty_expert_and_bias(activation):
     torch.manual_seed(0)
-    gated = ACT_REGISTRY[activation_cls].gated
+    gated = ACT_REGISTRY[activation].gated
     d_model, inter, E, k = 32, 16, 4, 2
     block = SparseMoEBlock(
         d_model=d_model,
         intermediate_size=inter,
         n_routed_experts=E,
         n_routed_experts_per_token=k,
-        activation_cls=activation_cls,
+        activation_cls=activation,
         bias=True,
         router_score_fn="softmax",
         aux_loss_coef=1.0,  # ref returns unscaled aux; coef=1.0 keeps parity
@@ -1155,7 +1124,7 @@ def test_sparse_moe_dropless_handles_empty_expert_and_bias(activation_cls):
         block.router.gate.weight,
         block.expert_down,
         n_routed_experts_per_token=k,
-        activation_cls=activation_cls,
+        activation_cls=activation,
         normalize=True,
         expert_up=block.expert_up,
         expert_gate=block.expert_gate if gated else None,
@@ -1241,14 +1210,11 @@ def test_sparse_moe_latent_output_shape():
 
 
 @pytest.mark.parametrize("bias", [False, True])
-@pytest.mark.parametrize(
-    "activation_cls",
-    ["swiglu", "swiglu2", "gelu", "silu2"],
-)
+@pytest.mark.parametrize("activation", ACTIVATIONS)
 @pytest.mark.parametrize("dtype,atol", COMPOUND_DTYPES)
-def test_sparse_moe_latent_matches_ref(activation_cls, dtype, atol, bias):
+def test_sparse_moe_latent_matches_ref(activation, dtype, atol, bias):
     torch.manual_seed(0)
-    gated = ACT_REGISTRY[activation_cls].gated
+    gated = ACT_REGISTRY[activation].gated
     d_model, inter, E, k, ell = 64, 32, 4, 2, 16
     aux_loss_coef = 0.05
     block = SparseMoEBlock(
@@ -1257,7 +1223,7 @@ def test_sparse_moe_latent_matches_ref(activation_cls, dtype, atol, bias):
         n_routed_experts=E,
         n_routed_experts_per_token=k,
         dropout=0.0,
-        activation_cls=activation_cls,
+        activation_cls=activation,
         router_score_fn="softmax",
         aux_loss_coef=aux_loss_coef,
         bias=bias,
@@ -1286,7 +1252,7 @@ def test_sparse_moe_latent_matches_ref(activation_cls, dtype, atol, bias):
         block.router.gate.weight,
         block.expert_down,
         n_routed_experts_per_token=k,
-        activation_cls=activation_cls,
+        activation_cls=activation,
         normalize=True,
         expert_up=block.expert_up,
         expert_gate=block.expert_gate if gated else None,
@@ -1411,9 +1377,9 @@ def test_sparse_moe_latent_flops_less_than_dense_moe():
 
 
 @cuda_only
-@pytest.mark.parametrize("activation_cls", ["swiglu", "gelu"])
+@pytest.mark.parametrize("activation", ACTIVATIONS)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-def test_sparse_moe_block_compiles_fullgraph(activation_cls, dtype):
+def test_sparse_moe_block_compiles_fullgraph(activation, dtype):
     torch.manual_seed(0)
     blk = (
         SparseMoEBlock(
@@ -1421,7 +1387,7 @@ def test_sparse_moe_block_compiles_fullgraph(activation_cls, dtype):
             intermediate_size=32,
             n_routed_experts=4,
             n_routed_experts_per_token=2,
-            activation_cls=activation_cls,
+            activation_cls=activation,
             router_score_fn="softmax",
             aux_loss=False,
             expert_bias=True,
@@ -1433,6 +1399,7 @@ def test_sparse_moe_block_compiles_fullgraph(activation_cls, dtype):
         if p.ndim >= 2:
             torch.nn.init.normal_(p, std=0.02)
     x = torch.randn(2, 8, 64, device="cuda", dtype=dtype, requires_grad=True)
+    torch.compiler.reset()
     compiled = torch.compile(blk, fullgraph=True)
     out, _ = compiled(x)
     out.float().sum().backward()

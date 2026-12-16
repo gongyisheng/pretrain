@@ -75,6 +75,11 @@ def silu_ref(x: torch.Tensor) -> torch.Tensor:
     return (xf * torch.sigmoid(xf)).to(x.dtype)
 
 
+def situ_ref(x: torch.Tensor, beta: float = 4.0) -> torch.Tensor:
+    xf = x.float()
+    return ((xf / beta).tanh() * xf.sigmoid() * beta).to(x.dtype)
+
+
 def leaky_relu_ref(x: torch.Tensor) -> torch.Tensor:
     """leaky_relu(x, 0.01) = x if x > 0 else 0.01 * x."""
     xf = x.float()
@@ -91,6 +96,10 @@ def gelu2_ref(x: torch.Tensor) -> torch.Tensor:
 
 def silu2_ref(x: torch.Tensor) -> torch.Tensor:
     return (silu_ref(x.float()) ** 2).to(x.dtype)
+
+
+def situ2_ref(x: torch.Tensor, beta: float = 4.0) -> torch.Tensor:
+    return (situ_ref(x.float(), beta=beta) ** 2).to(x.dtype)
 
 
 def leaky_relu2_ref(x: torch.Tensor) -> torch.Tensor:
@@ -112,6 +121,19 @@ def swiglu_ref(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
     return (silu_ref(gate.float()) * up.float()).to(gate.dtype)
 
 
+def situglu_ref(
+    gate: torch.Tensor,
+    up: torch.Tensor,
+    gate_beta: float = 4.0,
+    up_beta: float = 25.0,
+) -> torch.Tensor:
+    """SiTU-GLU from Kimi K3, arXiv:2607.24653, Eq. 12."""
+    gate_float = gate.float()
+    gate_response = (gate_float / gate_beta).tanh() * gate_float.sigmoid()
+    up_response = (up.float() / up_beta).tanh()
+    return (gate_response * up_response * (gate_beta * up_beta)).to(gate.dtype)
+
+
 def leaky_reglu_ref(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
     return (leaky_relu_ref(gate.float()) * up.float()).to(gate.dtype)
 
@@ -126,6 +148,17 @@ def geglu2_ref(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
 
 def swiglu2_ref(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
     return ((silu_ref(gate.float()) ** 2) * up.float()).to(gate.dtype)
+
+
+def situglu2_ref(
+    gate: torch.Tensor,
+    up: torch.Tensor,
+    gate_beta: float = 4.0,
+    up_beta: float = 25.0,
+) -> torch.Tensor:
+    gate_response = situ2_ref(gate.float(), beta=gate_beta)
+    up_response = up_beta * (up.float() / up_beta).tanh()
+    return (gate_response * up_response).to(gate.dtype)
 
 
 def leaky_reglu2_ref(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
@@ -163,18 +196,22 @@ REFS = {
     "relu": relu_ref,
     "gelu": gelu_ref,
     "silu": silu_ref,
+    "situ": situ_ref,
     "leaky_relu": leaky_relu_ref,
     "relu2": relu2_ref,
     "gelu2": gelu2_ref,
     "silu2": silu2_ref,
+    "situ2": situ2_ref,
     "leaky_relu2": leaky_relu2_ref,
     "reglu": reglu_ref,
     "geglu": geglu_ref,
     "swiglu": swiglu_ref,
+    "situglu": situglu_ref,
     "leaky_reglu": leaky_reglu_ref,
     "reglu2": reglu2_ref,
     "geglu2": geglu2_ref,
     "swiglu2": swiglu2_ref,
+    "situglu2": situglu2_ref,
     "leaky_reglu2": leaky_reglu2_ref,
     "bilinear": bilinear_ref,
     "bilinear2": bilinear2_ref,

@@ -53,6 +53,16 @@ def _check_type(label, value, expected_type) -> None:
         raise ValueError(f"{label} must be a {expected_type.__name__}, got {value!r}")
 
 
+def _check_positive_number(label, value) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(f"{label} must be a finite positive number")
+
+
 def _check_include_exclude(label, include, exclude) -> None:
     """Raise unless include and exclude are lists of strings."""
     for selector, patterns in (("include", include), ("exclude", exclude)):
@@ -91,13 +101,7 @@ class ModelConfig:
     def _validate_init(self) -> None:
         _check_value("init_method", self.init_method, INIT_METHODS)
         _check_value("init_distribution", self.init_distribution, INIT_DISTRIBUTIONS)
-        if (
-            isinstance(self.init_std, bool)
-            or not isinstance(self.init_std, (int, float))
-            or not math.isfinite(self.init_std)
-            or self.init_std <= 0
-        ):
-            raise ValueError("init_std must be a finite positive number")
+        _check_positive_number("init_std", self.init_std)
         self.init_std = float(self.init_std)
 
     def _set_default_attn_kwargs(self, attn_cls: str, kwargs: dict) -> None:
@@ -225,6 +229,13 @@ class ModelConfig:
         if not isinstance(activation_kwargs, dict):
             del kwargs["activation_kwargs"]
             activation_kwargs = {}
+        elif activation_cls in ("situ", "situ2"):
+            beta = activation_kwargs.setdefault("beta", 4.0)
+            _check_positive_number("beta", beta)
+        elif activation_cls in ("situglu", "situglu2"):
+            for name, default in (("gate_beta", 4.0), ("up_beta", 25.0)):
+                beta = activation_kwargs.setdefault(name, default)
+                _check_positive_number(name, beta)
         act_limit = activation_kwargs.get("act_limit")
         if act_limit is not None and not isinstance(act_limit, dict):
             del activation_kwargs["act_limit"]
