@@ -6,6 +6,7 @@ import pytest
 import torch
 import yaml
 
+from src.layers.activation import ACT_REGISTRY
 from src.utils.config import (
     INIT_DISTRIBUTIONS,
     INIT_METHODS,
@@ -1036,6 +1037,18 @@ def test_modelconfig_moe_unknown_router_score_fn_raises():
 
 
 ACT_KWARGS_ERRORS = [
+    *[
+        {"activation_cls": activation_cls, "activation_kwargs": {name: value}}
+        for activation_cls, name in (
+            ("situ", "beta"),
+            ("situ2", "beta"),
+            ("situglu", "gate_beta"),
+            ("situglu", "up_beta"),
+            ("situglu2", "gate_beta"),
+            ("situglu2", "up_beta"),
+        )
+        for value in (0, -1, float("nan"), float("inf"), True, None)
+    ],
     {
         "activation_cls": "swiglu",
         "activation_kwargs": {"act_limit": {"up": {"min": 7, "max": 1}}},
@@ -1051,6 +1064,11 @@ ACT_KWARGS_ERRORS = [
 ]
 
 ACT_KWARGS_CASES = [
+    {"activation_cls": "situ", "activation_kwargs": {"beta": 2.5}},
+    {
+        "activation_cls": "situglu",
+        "activation_kwargs": {"gate_beta": 2.5, "up_beta": 16},
+    },
     {"activation_cls": "swiglu", "activation_kwargs": {"act_limit": {"max": 7}}},
     {
         "activation_cls": "silu",
@@ -1096,7 +1114,7 @@ ACT_KWARGS_CASES = [
         },
     },
 ]
-ACTIVATION_CLASSES = ["swiglu", "silu", "bilinear", "powlu"]
+ACTIVATIONS = list(ACT_REGISTRY)
 MLP_CLASSES = ["dense", "moe"]
 
 
@@ -1107,13 +1125,18 @@ def test_modelconfig_activation_cls_raise_error():
         )
 
 
-@pytest.mark.parametrize("activation_cls", ACTIVATION_CLASSES)
-def test_modelconfig_activation_cls(activation_cls):
+@pytest.mark.parametrize("activation", ACTIVATIONS)
+def test_modelconfig_activation_cls(activation):
     cfg = ModelConfig(
         d_model=64,
-        mlp=[{"mlp_cls": "dense", "mlp_kwargs": {"activation_cls": activation_cls}}],
+        mlp=[{"mlp_cls": "dense", "mlp_kwargs": {"activation_cls": activation}}],
     )
-    assert cfg.resolve_mlp(0)[1]["activation_cls"] == activation_cls
+    _, kwargs = cfg.resolve_mlp(0)
+    assert kwargs["activation_cls"] == activation
+    if activation in ("situ", "situ2"):
+        assert kwargs["activation_kwargs"] == {"beta": 4.0}
+    elif activation in ("situglu", "situglu2"):
+        assert kwargs["activation_kwargs"] == {"gate_beta": 4.0, "up_beta": 25.0}
 
 
 @pytest.mark.parametrize("mlp_cls", MLP_CLASSES)
