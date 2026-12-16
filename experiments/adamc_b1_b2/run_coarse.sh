@@ -1,11 +1,11 @@
 #!/bin/bash
-# Run the AdamC beta1/beta2 sweep.
-# Usage: nohup bash experiments/adamc_b1_b2/run.sh > logs/adamc_b1_b2.log 2>&1 &
+# Run the coarse AdamC beta1/beta2 sweep.
+# Usage: nohup bash experiments/adamc_b1_b2/run_coarse.sh > logs/adamc_b1_b2_coarse.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-beta1s=(0.9 0.95)
+beta1s=(0.9 0.95 0.99)
 beta2s=(0.95 0.99 0.999)
 
 for beta1 in "${beta1s[@]}"; do
@@ -19,4 +19,4 @@ for beta1 in "${beta1s[@]}"; do
     done
 done
 
-echo "=== AdamC beta1/beta2 sweep complete ==="
+echo "=== AdamC coarse beta1/beta2 sweep complete ==="
