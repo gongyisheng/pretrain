@@ -23,6 +23,7 @@ class WandbLogger:
                 name=config.logging.wandb_run_name or None,
                 group=config.logging.wandb_group or None,
                 config=config.to_dict(),
+                settings=wandb.Settings(x_disable_stats=True),
             )
 
     def register_on_log_hook(self, hook):
