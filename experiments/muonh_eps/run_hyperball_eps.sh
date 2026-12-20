@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-for epsilon in 1e-3 1e-6 1e-8 1e-10 1e-12 1e-15; do
+for epsilon in 1e-3 1e-6; do
     config="qwen3_51m_muonh_hyperball_eps_${epsilon}"
     echo "=== ${config} ==="
     uv run python scripts/train.py --config "experiments/muonh_eps/${config}.yaml" "$@"
