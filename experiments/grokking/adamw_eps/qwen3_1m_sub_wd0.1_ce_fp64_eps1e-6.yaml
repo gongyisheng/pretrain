@@ -69,3 +69,4 @@ logging:
   wandb_project: pretrain-grokking
   wandb_run_name: grokking-qwen3-1m-sub-wd0.1-ce-fp64-eps1e-6
   log_every: 10
+  log_optimizer_eps_bound_ratios: true

@@ -74,3 +74,4 @@ logging:
   wandb_project: pretrain-adamw-eps
   wandb_run_name: qwen3-51m-adamw-eps-1e-10
   log_every: 10
+  log_optimizer_eps_bound_ratios: true

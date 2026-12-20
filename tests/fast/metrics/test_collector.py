@@ -118,6 +118,7 @@ def test_log_train_assembles_and_dispatches_on_cadence():
     assert d["train/loss"] == 2.0
     assert d["grad/norm/total"] == 0.5
     assert d["lr/scheduled"] == pytest.approx(3e-4)  # read from optimizer
+    assert not any("eps_bound_ratio" in key for key in d)
     assert "weight/srank/weight" in d and "weight/pr/weight" in d
     assert "perf/tokens_per_sec" in d and "perf/step_time_ms" in d
     assert "train/perplexity" in d  # pretrain
@@ -247,7 +248,12 @@ def test_step_norms_absent_when_disabled():
 @pytest.mark.parametrize("matrix_cls", ["adamh", "muonh"])
 def test_metrics_collector_log_train_eps_bound_ratios(matrix_cls):
     tracker, cfg = _tracker(
-        _cfg(log_every=2, log_optimizer_step_norms=False, log_effective_lr=False)
+        _cfg(
+            log_every=2,
+            log_optimizer_step_norms=False,
+            log_optimizer_eps_bound_ratios=True,
+            log_effective_lr=False,
+        )
     )
     model = torch.nn.Module()
     model.experts = torch.nn.Parameter(
@@ -312,6 +318,7 @@ def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_
     tracker, _ = _tracker(
         _cfg(
             log_every=2,
+            log_optimizer_eps_bound_ratios=True,
             log_effective_lr=log_effective_lr,
             log_angular_lr=log_angular_lr,
         )
