@@ -2,11 +2,11 @@
 
 ## Hypothesis
 
-On Qwen3 51M, a large ε may slow learning by shrinking updates. The coarse sweep varies ε for AdamC and AdamW together. The fine sweep tests whether lowering only the AdamW fallback ε improves validation loss while AdamC stays at `1e-8`.
+On Qwen3 51M, a large ε may slow learning by shrinking updates. The coarse sweep varies ε for AdamC and AdamW together. The fine sweep tests how AdamW fallback ε affects validation loss with AdamC matrix ε fixed at `1e-8`.
 
 ## Setup
 
-The two sweeps use the same ε values as [the AdamW experiment](../adamw_eps/README.md).
+The two sweeps use the same ε values as the [AdamW coarse sweep](../adamw_eps/README.md).
 
 | Sweep | Config | AdamC matrix ε | AdamW fallback ε | Approx. parameters |
 |---|---|---:|---:|---:|
@@ -16,6 +16,8 @@ The two sweeps use the same ε values as [the AdamW experiment](../adamw_eps/REA
 | Coarse | `qwen3_51m_adamc_eps_1e-10.yaml` | `1e-10` | `1e-10` | 50.93M |
 | Coarse | `qwen3_51m_adamc_eps_1e-12.yaml` | `1e-12` | `1e-12` | 50.93M |
 | Coarse | `qwen3_51m_adamc_eps_1e-15.yaml` | `1e-15` | `1e-15` | 50.93M |
+| Fine | `qwen3_51m_adamc_matrix_eps_1e-8_fallback_eps_1e-3.yaml` | `1e-8` | `1e-3` | 50.93M |
+| Fine | `qwen3_51m_adamc_matrix_eps_1e-8_fallback_eps_1e-6.yaml` | `1e-8` | `1e-6` | 50.93M |
 | Fine | `qwen3_51m_adamc_matrix_eps_1e-8_fallback_eps_1e-8.yaml` | `1e-8` | `1e-8` | 50.93M |
 | Fine | `qwen3_51m_adamc_matrix_eps_1e-8_fallback_eps_1e-10.yaml` | `1e-8` | `1e-10` | 50.93M |
 | Fine | `qwen3_51m_adamc_matrix_eps_1e-8_fallback_eps_1e-12.yaml` | `1e-8` | `1e-12` | 50.93M |
@@ -47,6 +49,8 @@ Each launcher runs its configs in table order and forwards CLI overrides to ever
 | Coarse | `1e-10` | `1e-10` | — | — | Pending |
 | Coarse | `1e-12` | `1e-12` | — | — | Pending |
 | Coarse | `1e-15` | `1e-15` | — | — | Pending |
+| Fine | `1e-8` | `1e-3` | — | — | Pending |
+| Fine | `1e-8` | `1e-6` | — | — | Pending |
 | Fine | `1e-8` | `1e-8` | — | — | Pending |
 | Fine | `1e-8` | `1e-10` | — | — | Pending |
 | Fine | `1e-8` | `1e-12` | — | — | Pending |
