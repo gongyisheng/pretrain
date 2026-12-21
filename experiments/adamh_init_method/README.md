@@ -6,8 +6,13 @@ Initialization scale and fan scaling affect early training stability and validat
 
 ## Setup
 
+The nine cases use the same methods and standard deviations as the [AdamW launcher](../adamw_init_method/run.sh).
+
 | Config stem | Method | `init_std` | Approx. parameters |
 |---|---|---:|---:|
+| `qwen3_51m_adamh_fixed_std_0.001` | Fixed | 0.001 | 50.93M |
+| `qwen3_51m_adamh_fixed_std_0.002` | Fixed | 0.002 | 50.93M |
+| `qwen3_51m_adamh_fixed_std_0.005` | Fixed | 0.005 | 50.93M |
 | `qwen3_51m_adamh_fixed_std_0.01` | Fixed | 0.01 | 50.93M |
 | `qwen3_51m_adamh_fixed_std_0.02` | Fixed | 0.02 | 50.93M |
 | `qwen3_51m_adamh_fixed_std_0.05` | Fixed | 0.05 | 50.93M |
@@ -17,7 +22,7 @@ Initialization scale and fan scaling affect early training stability and validat
 
 All cases use normal initialization. Fixed applies `init_std` to attention and MLP projections, embeddings, and the LM head. LeCun, Xavier, and Kaiming use fan-based standard deviations for the projections and 0.02 for embeddings and the LM head.
 
-AdamH preserves each hidden matrix's initial Frobenius norm and applies zero weight decay to it. The tied embedding and LM head use AdamW with weight decay 0.05. Both optimizers use betas `(0.9, 0.99)` and epsilon `1e-8`.
+AdamH uses betas `(0.95, 0.99)`, preserves each hidden matrix's initial Frobenius norm, and applies zero weight decay to it. The tied embedding and LM head use AdamW with betas `(0.9, 0.999)` and weight decay 0.05. Both optimizers use Adam epsilon `1e-8`.
 
 Runs use OpenWebText with the custom 50K BPE tokenizer and a 1% validation split. Each uses seed 42, sequence length 1024, batch size 16 with 16 accumulation steps, bf16, and gradient clipping at 1.0. The 50,000-step cosine schedule uses peak learning rate `1e-2`, minimum `1e-5`, and 1,500 warmup steps. Evaluation runs every 100 steps for 100 batches. Checkpoints are saved every 5,000 steps.
 
@@ -38,6 +43,9 @@ The launcher runs configurations sequentially and forwards CLI overrides to ever
 
 | Method | `init_std` | Final validation loss | Status |
 |---|---:|---:|---|
+| Fixed | 0.001 | — | Pending |
+| Fixed | 0.002 | — | Pending |
+| Fixed | 0.005 | — | Pending |
 | Fixed | 0.01 | — | Pending |
 | Fixed (control) | 0.02 | — | Pending |
 | Fixed | 0.05 | — | Pending |
