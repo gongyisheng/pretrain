@@ -8,6 +8,9 @@ Initialization scale and fan scaling affect early training stability and validat
 
 | Config stem | Method | `init_std` | Approx. parameters |
 |---|---|---:|---:|
+| `qwen3_51m_adamc_fixed_std_0.001` | Fixed | 0.001 | 50.93M |
+| `qwen3_51m_adamc_fixed_std_0.002` | Fixed | 0.002 | 50.93M |
+| `qwen3_51m_adamc_fixed_std_0.005` | Fixed | 0.005 | 50.93M |
 | `qwen3_51m_adamc_fixed_std_0.01` | Fixed | 0.01 | 50.93M |
 | `qwen3_51m_adamc_fixed_std_0.02` | Fixed | 0.02 | 50.93M |
 | `qwen3_51m_adamc_fixed_std_0.05` | Fixed | 0.05 | 50.93M |
@@ -38,6 +41,9 @@ The launcher runs configurations sequentially and forwards CLI overrides to ever
 
 | Method | `init_std` | Final validation loss | Status |
 |---|---:|---:|---|
+| Fixed | 0.001 | — | Pending |
+| Fixed | 0.002 | — | Pending |
+| Fixed | 0.005 | — | Pending |
 | Fixed | 0.01 | — | Pending |
 | Fixed (control) | 0.02 | — | Pending |
 | Fixed | 0.05 | — | Pending |
