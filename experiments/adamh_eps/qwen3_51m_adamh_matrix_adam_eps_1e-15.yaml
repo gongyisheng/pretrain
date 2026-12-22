@@ -60,7 +60,7 @@ optimizer:
         - 0.95
         - 0.99
         adam_eps: 1e-15
-        hyperball_eps: 1e-10
+        hyperball_eps: 1e-6
     fallback:
       optimizer_cls: adamw
       optimizer_kwargs:

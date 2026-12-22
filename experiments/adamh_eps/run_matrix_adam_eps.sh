@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sweep AdamH matrix epsilon with AdamW epsilon at 1e-8 and Hyperball epsilon at 1e-10.
+# Sweep AdamH matrix epsilon with AdamW epsilon at 1e-8 and Hyperball epsilon at 1e-6.
 # Usage: nohup bash experiments/adamh_eps/run_matrix_adam_eps.sh > logs/adamh_matrix_adam_eps.log 2>&1 &
 
 set -euo pipefail
