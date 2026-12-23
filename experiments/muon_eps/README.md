@@ -17,7 +17,7 @@ On Qwen3 51M, increasing epsilon may affect AdamW updates to the shared embeddin
 
 Both sweeps include the same baseline settings (`muon_eps: 1e-6`, `adam_eps: 1e-8`), so each can run independently.
 
-Muon (`muonw`) updates the hidden matrices with momentum `0.99`, Nesterov enabled, and `match_rms_adamw` learning-rate scaling. AdamW updates the remaining parameters with betas `(0.9, 0.99)`. Both use weight decay `0.05` on eligible weights.
+MuonW (`muonw`) updates the hidden matrices with weight decay `0.1`, momentum `0.99`, Nesterov enabled, and `match_rms_adamw` learning-rate scaling. AdamW updates the remaining parameters with betas `(0.9, 0.99)` and weight decay `0.05` on eligible weights.
 
 Both sweeps initialize the hidden matrices and the weight shared by the embedding and LM head from a normal distribution with mean zero and fixed standard deviation `0.01`.
 

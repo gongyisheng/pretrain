@@ -56,7 +56,7 @@ optimizer:
     matrix:
       optimizer_cls: muonw
       optimizer_kwargs:
-        weight_decay: 0.05
+        weight_decay: 0.1
         momentum: 0.99
         nesterov: true
         adjust_lr_fn: match_rms_adamw
