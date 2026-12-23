@@ -40,7 +40,7 @@ training:
   max_steps: 50000
   mixed_precision: bf16
   grad_clip: 1.0
-  checkpoint_dir: checkpoints/muonc_eps/qwen3_51m_muonc_adam_eps_1e-15/
+  checkpoint_dir: checkpoints/muonc_eps/qwen3_51m_muonc_muon_eps_1e-6_adam_eps_1e-3/
   checkpoint_every: 5000
   eval_every: 100
   eval_steps: 100
@@ -60,7 +60,7 @@ optimizer:
         momentum: 0.99
         nesterov: true
         adjust_lr_fn: match_rms_adamw
-        muon_eps: 1e-8
+        muon_eps: 1e-6
     fallback:
       optimizer_cls: adamw
       optimizer_kwargs:
@@ -68,10 +68,10 @@ optimizer:
         betas:
         - 0.9
         - 0.99
-        adam_eps: 1e-15
+        adam_eps: 1e-3
 
 logging:
   wandb_project: pretrain-muonc-eps
-  wandb_run_name: qwen3-51m-muonc-adam-eps-1e-15
+  wandb_run_name: qwen3-51m-muonc-muon-eps-1e-6-adam-eps-1e-3
   log_every: 10
   log_optimizer_eps_bound_ratios: true

@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 for epsilon in 1e-3 1e-6; do
-    config="qwen3_51m_muon_eps_${epsilon}"
+    config="qwen3_51m_muon_muon_eps_${epsilon}"
     echo "=== ${config} ==="
     uv run python scripts/train.py --config "experiments/muon_eps/${config}.yaml" "$@"
 done

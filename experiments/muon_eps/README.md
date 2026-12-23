@@ -8,14 +8,14 @@ On Qwen3 51M, increasing epsilon may affect AdamW updates to the shared embeddin
 
 | Swept ε | Muon sweep config | Fallback AdamW sweep config | Approx. parameters |
 |---:|---|---|---:|
-| `1e-3` | `qwen3_51m_muon_eps_1e-3.yaml` | `qwen3_51m_muon_eps_1e-6_adam_eps_1e-3.yaml` | 50.93M |
-| `1e-6` | `qwen3_51m_muon_eps_1e-6.yaml` | `qwen3_51m_muon_eps_1e-6_adam_eps_1e-6.yaml` | 50.93M |
-| `1e-8` | — | `qwen3_51m_muon_eps_1e-6_adam_eps_1e-8.yaml` | 50.93M |
-| `1e-10` | — | `qwen3_51m_muon_eps_1e-6_adam_eps_1e-10.yaml` | 50.93M |
-| `1e-12` | — | `qwen3_51m_muon_eps_1e-6_adam_eps_1e-12.yaml` | 50.93M |
-| `1e-15` | — | `qwen3_51m_muon_eps_1e-6_adam_eps_1e-15.yaml` | 50.93M |
+| `1e-3` | `qwen3_51m_muon_muon_eps_1e-3.yaml` | `qwen3_51m_muon_muon_eps_1e-6_adam_eps_1e-3.yaml` | 50.93M |
+| `1e-6` | `qwen3_51m_muon_muon_eps_1e-6.yaml` | `qwen3_51m_muon_muon_eps_1e-6_adam_eps_1e-6.yaml` | 50.93M |
+| `1e-8` | — | `qwen3_51m_muon_muon_eps_1e-6_adam_eps_1e-8.yaml` | 50.93M |
+| `1e-10` | — | `qwen3_51m_muon_muon_eps_1e-6_adam_eps_1e-10.yaml` | 50.93M |
+| `1e-12` | — | `qwen3_51m_muon_muon_eps_1e-6_adam_eps_1e-12.yaml` | 50.93M |
+| `1e-15` | — | `qwen3_51m_muon_muon_eps_1e-6_adam_eps_1e-15.yaml` | 50.93M |
 
-Both sweeps include the same baseline settings (`muon_eps: 1e-6`, `adam_eps: 1e-8`), so each can run independently.
+Both sweeps include the same baseline settings (`muon_eps: 1e-6`, `adam_eps: 1e-8`) with separate checkpoint directories and W&B run names.
 
 MuonW (`muonw`) updates the hidden matrices with weight decay `0.1`, momentum `0.99`, Nesterov enabled, and `match_rms_adamw` learning-rate scaling. AdamW updates the remaining parameters with betas `(0.9, 0.99)` and weight decay `0.05` on eligible weights.
 
@@ -25,21 +25,21 @@ The training schedule matches the [AdamW epsilon sweep](../adamw_eps/README.md).
 
 ## Run
 
-Select a free GPU with `nvidia-smi`. The examples use GPU 0. Run the scripts from the repository root.
+Select a free GPU with `nvidia-smi` and run from the repository root. The examples use GPU 0.
 
-First, sweep `muon_eps` over `1e-3` and `1e-6` with `adam_eps` fixed at `1e-8`.
+Sweep `muon_eps` over `1e-3` and `1e-6` with `adam_eps` fixed at `1e-8`.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 bash experiments/muon_eps/run_muon_eps.sh
 ```
 
-Then sweep the fallback `adam_eps` with `muon_eps` fixed at `1e-6`.
+Sweep the six fallback `adam_eps` values with `muon_eps` fixed at `1e-6`.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 bash experiments/muon_eps/run_adam_eps.sh
 ```
 
-The Muon launcher runs two configs and the AdamW launcher runs six. Both follow table order and forward CLI overrides. All eight runs have distinct checkpoint directories under `checkpoints/muon_eps/` and names in the W&B project `pretrain-muon-eps`.
+Both launchers follow table order and forward CLI overrides. Each of the eight configs has its own directory under `checkpoints/muon_eps/` and run name in the W&B project `pretrain-muon-eps`.
 
 ## Results
 

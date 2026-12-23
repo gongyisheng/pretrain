@@ -1,6 +1,6 @@
 #!/bin/bash
 # Sweep MuonC matrix epsilon with AdamW fallback epsilon fixed at 1e-8.
-# Usage: nohup bash experiments/muonc_eps/run_muon_eps.sh > logs/muonc_muon_eps.log 2>&1 &
+# Usage: nohup bash experiments/muonc_eps/run_muon_eps.sh > logs/muonc_eps.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."

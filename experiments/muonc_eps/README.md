@@ -6,16 +6,16 @@ Increasing epsilon may affect validation loss more in the AdamW fallback than in
 
 ## Setup
 
-| Swept ε | MuonC matrix sweep config | AdamW fallback sweep config | Approx. parameters |
+| Swept ε | MuonC sweep config | Fallback AdamW sweep config | Approx. parameters |
 |---:|---|---|---:|
-| `1e-3` | `qwen3_51m_muonc_muon_eps_1e-3.yaml` | `qwen3_51m_muonc_adam_eps_1e-3.yaml` | 50.93M |
-| `1e-6` | `qwen3_51m_muonc_muon_eps_1e-6.yaml` | `qwen3_51m_muonc_adam_eps_1e-6.yaml` | 50.93M |
-| `1e-8` | — | `qwen3_51m_muonc_adam_eps_1e-8.yaml` | 50.93M |
-| `1e-10` | — | `qwen3_51m_muonc_adam_eps_1e-10.yaml` | 50.93M |
-| `1e-12` | — | `qwen3_51m_muonc_adam_eps_1e-12.yaml` | 50.93M |
-| `1e-15` | — | `qwen3_51m_muonc_adam_eps_1e-15.yaml` | 50.93M |
+| `1e-3` | `qwen3_51m_muonc_muon_eps_1e-3.yaml` | `qwen3_51m_muonc_muon_eps_1e-6_adam_eps_1e-3.yaml` | 50.93M |
+| `1e-6` | `qwen3_51m_muonc_muon_eps_1e-6.yaml` | `qwen3_51m_muonc_muon_eps_1e-6_adam_eps_1e-6.yaml` | 50.93M |
+| `1e-8` | — | `qwen3_51m_muonc_muon_eps_1e-6_adam_eps_1e-8.yaml` | 50.93M |
+| `1e-10` | — | `qwen3_51m_muonc_muon_eps_1e-6_adam_eps_1e-10.yaml` | 50.93M |
+| `1e-12` | — | `qwen3_51m_muonc_muon_eps_1e-6_adam_eps_1e-12.yaml` | 50.93M |
+| `1e-15` | — | `qwen3_51m_muonc_muon_eps_1e-6_adam_eps_1e-15.yaml` | 50.93M |
 
-Each sweep holds the other epsilon at `1e-8`. The AdamW `1e-8` run serves as the shared baseline and matches the training settings of the [MuonC momentum `0.99` run](../muonc_momentum/qwen3_51m_muonc_momentum_0.99.yaml).
+Both sweeps include the same baseline settings (`muon_eps: 1e-6`, `adam_eps: 1e-8`) with separate checkpoint directories and W&B run names.
 
 MuonC uses Nesterov momentum `0.99`, `match_rms_adamw`, and corrected weight decay `0.2`. The AdamW fallback uses betas `(0.9, 0.99)` and weight decay `0.05`.
 
@@ -25,12 +25,19 @@ Each run trains Qwen3 51M on OpenWebText for 50,000 steps with LeCun normal init
 
 Select a free GPU with `nvidia-smi` and run from the repository root. The examples use GPU 0.
 
+Sweep `muon_eps` over `1e-3` and `1e-6` with `adam_eps` fixed at `1e-8`.
+
 ```bash
 CUDA_VISIBLE_DEVICES=0 bash experiments/muonc_eps/run_muon_eps.sh
+```
+
+Sweep the six fallback `adam_eps` values with `muon_eps` fixed at `1e-6`.
+
+```bash
 CUDA_VISIBLE_DEVICES=0 bash experiments/muonc_eps/run_adam_eps.sh
 ```
 
-The MuonC launcher runs two configs and the AdamW launcher runs six. Both follow table order and forward CLI overrides. The configs have distinct directories under `checkpoints/muonc_eps/` and run names in the W&B project `pretrain-muonc-eps`.
+Both launchers follow table order and forward CLI overrides. Each of the eight configs has its own directory under `checkpoints/muonc_eps/` and run name in the W&B project `pretrain-muonc-eps`.
 
 ## Results
 
@@ -45,7 +52,7 @@ The MuonC launcher runs two configs and the AdamW launcher runs six. Both follow
 
 ## Notes
 
-Compare validation loss and bits per byte (BPB) against the shared baseline at equal token counts.
+Compare validation loss and bits per byte (BPB) against each sweep’s baseline at equal token counts.
 
 - `optim/muon_eps_bound_ratio` reports the fraction of nonzero update matrices whose Frobenius norm falls below Muon epsilon before Newton–Schulz normalization.
 - `optim/adam_eps_bound_ratio` reports the fraction of positive bias-corrected gradient RMS values below AdamW epsilon.
