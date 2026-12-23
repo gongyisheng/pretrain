@@ -2,68 +2,67 @@
 
 ## Hypothesis
 
-The initialization method and standard-deviation gain affect early training stability and validation loss for Qwen3 51M on OpenWebText. Compare each setting with the fixed, gain 1 control at matched optimizer steps.
+The initial weight scale may affect validation loss for Qwen3 51M trained with AdamW on OpenWebText. The control uses a fixed standard deviation of 0.02.
 
 ## Setup
 
-The sweep runs 20 configurations. Substitute each gain in the table into its config filename.
+All nine configurations use normal initialization. The [launcher](run.sh) runs them in the order shown below.
 
-| Initialization method | Config filename | Gains | Approx. parameters |
-|---|---|---|---:|
-| Fixed | `qwen3_51m_adamw_fixed_gain_<gain>.yaml` | 0.25, 0.5, 1, 2, 4 | 51M |
-| LeCun | `qwen3_51m_adamw_lecun_gain_<gain>.yaml` | 0.25, 0.5, 1, 2, 4 | 51M |
-| Xavier | `qwen3_51m_adamw_xavier_gain_<gain>.yaml` | 0.25, 0.5, 1, 2, 4 | 51M |
-| Kaiming | `qwen3_51m_adamw_kaiming_gain_<gain>.yaml` | 0.25, 0.5, 1, 2, 4 | 51M |
+| Config | Method | `init_std` | Approx. parameters |
+|---|---|---:|---:|
+| [qwen3_51m_adamw_fixed_std_0.001.yaml](qwen3_51m_adamw_fixed_std_0.001.yaml) | Fixed | 0.001 | 50.93M |
+| [qwen3_51m_adamw_fixed_std_0.002.yaml](qwen3_51m_adamw_fixed_std_0.002.yaml) | Fixed | 0.002 | 50.93M |
+| [qwen3_51m_adamw_fixed_std_0.005.yaml](qwen3_51m_adamw_fixed_std_0.005.yaml) | Fixed | 0.005 | 50.93M |
+| [qwen3_51m_adamw_fixed_std_0.01.yaml](qwen3_51m_adamw_fixed_std_0.01.yaml) | Fixed | 0.01 | 50.93M |
+| [qwen3_51m_adamw_fixed_std_0.02.yaml](qwen3_51m_adamw_fixed_std_0.02.yaml) | Fixed (control) | 0.02 | 50.93M |
+| [qwen3_51m_adamw_fixed_std_0.05.yaml](qwen3_51m_adamw_fixed_std_0.05.yaml) | Fixed | 0.05 | 50.93M |
+| [qwen3_51m_adamw_lecun.yaml](qwen3_51m_adamw_lecun.yaml) | LeCun | 0.02 | 50.93M |
+| [qwen3_51m_adamw_xavier.yaml](qwen3_51m_adamw_xavier.yaml) | Xavier | 0.02 | 50.93M |
+| [qwen3_51m_adamw_kaiming.yaml](qwen3_51m_adamw_kaiming.yaml) | Kaiming | 0.02 | 50.93M |
 
-All runs use normal initialization. Gain multiplies the method's standard deviation for attention and MLP projections. Fixed starts at 0.02, and embeddings and the LM head use 0.02 at every gain.
+The token embedding and LM head share a weight matrix initialized with standard deviation `init_std`. Fixed initialization uses the same standard deviation for attention and MLP projections. LeCun, Xavier, and Kaiming [derive each projection’s standard deviation from its dimensions](../../src/model/transformer.py).
 
-All runs use seed 42, sequence length 1024, batch size 16 with 16 accumulation steps, bf16, and gradient clipping at 1.0. AdamW uses betas `(0.9, 0.95)` and weight decay 0.1. The 50,000-step cosine schedule runs from `5e-4` to `5e-5` with 1,500 warmup steps. Evaluation runs every 100 steps for 100 batches, and checkpoints are saved every 5,000 steps. [Weight-decay baseline](../adamw_weight_decay/qwen3_51m_adamw_wd_0.1.yaml)
+Both the matrix and fallback optimizers use AdamW with betas `(0.9, 0.99)`, epsilon `1e-8`, and weight decay `0.05` on eligible weights. The learning rate warms up to `1e-2` over 1,500 steps, then follows cosine decay to `1e-5` at step 50,000.
+
+Each run uses seed 42, the custom 50K BPE tokenizer, a 1% validation split, sequence length 1,024, bf16, and gradient clipping at 1.0. Each optimizer step accumulates 16 batches of 16 sequences (262,144 tokens). Runs evaluate 100 batches every 100 steps and save checkpoints every 5,000 steps.
 
 ## Run
 
-From the repository root, check `nvidia-smi` and pin a free device with `CUDA_VISIBLE_DEVICES`. Run the sweep for 50,000 steps per configuration or screen each configuration for 10,000 steps.
+From the repository root, use `nvidia-smi` to choose a free GPU. The examples use GPU 0.
+
+Run all nine configurations sequentially with the launcher.
 
 ```bash
-bash experiments/adamw_init_method/run.sh
-bash experiments/adamw_init_method/run.sh --training.early_stop=10000
+CUDA_VISIBLE_DEVICES=0 bash experiments/adamw_init_method/run.sh
 ```
 
-Screening retains the 50,000-step cosine schedule. Start full runs from scratch. To keep both sets of outputs, use the YAML defaults for screening and give each full run its own checkpoint directory and W&B name, as in this example for an individual finalist.
+Run the control alone with its YAML file.
 
 ```bash
-stem=qwen3_51m_adamw_fixed_gain_1
-uv run python scripts/train.py --config "experiments/adamw_init_method/${stem}.yaml" \
-  --training.checkpoint_dir="checkpoints/adamw_init_method/${stem}_full/" \
-  --logging.wandb_run_name="${stem}_full"
+CUDA_VISIBLE_DEVICES=0 uv run python scripts/train.py \
+  --config experiments/adamw_init_method/qwen3_51m_adamw_fixed_std_0.02.yaml
 ```
 
-The launcher passes the same overrides to every configuration, so a shared checkpoint directory override would collide. The W&B project is `pretrain-adamw-init-method`.
+The launcher forwards CLI overrides to every run. Passing `--training.early_stop=10000` stops each run at step 10,000 while keeping the 50,000-step schedule.
+
+Each configuration uses its filename stem as its W&B run name and saves checkpoints under `checkpoints/adamw_init_method/<config-stem>/`. To keep checkpoints from multiple runs of one configuration, give each run a separate `--training.checkpoint_dir`.
 
 ## Results
 
-| Initialization method | Gain | Validation loss at 10k | Validation loss at 50k | Status |
-|---|---:|---:|---:|---|
-| Fixed | 0.25 | — | — | Pending |
-| Fixed | 0.5 | — | — | Pending |
-| Fixed (control) | 1 | — | — | Pending |
-| Fixed | 2 | — | — | Pending |
-| Fixed | 4 | — | — | Pending |
-| LeCun | 0.25 | — | — | Pending |
-| LeCun | 0.5 | — | — | Pending |
-| LeCun | 1 | — | — | Pending |
-| LeCun | 2 | — | — | Pending |
-| LeCun | 4 | — | — | Pending |
-| Xavier | 0.25 | — | — | Pending |
-| Xavier | 0.5 | — | — | Pending |
-| Xavier | 1 | — | — | Pending |
-| Xavier | 2 | — | — | Pending |
-| Xavier | 4 | — | — | Pending |
-| Kaiming | 0.25 | — | — | Pending |
-| Kaiming | 0.5 | — | — | Pending |
-| Kaiming | 1 | — | — | Pending |
-| Kaiming | 2 | — | — | Pending |
-| Kaiming | 4 | — | — | Pending |
+The table shows unsmoothed `val/loss` from W&B project `pretrain-adamw-init-method` at matched optimizer steps.
+
+| Initialization | W&B run ID | Loss at 10,000 | Loss at 50,000 |
+|---|---|---:|---:|
+| Fixed 0.001 | `t139yxvd` | 3.531537 | 3.179491 |
+| Fixed 0.002 | `qf59gjbl` | 3.532810 | 3.182367 |
+| Fixed 0.005 | `3t2nw7qy` | 3.526413 | 3.177980 |
+| Fixed 0.01 | `c9w8h7l5` | 3.525056 | 3.180135 |
+| Fixed 0.02 (control) | `vm7pozny` | **3.514543** | **3.173465** |
+| Fixed 0.05 | `cww16tpr` | 3.515578 | 3.177170 |
+| LeCun | `jqty4o21` | 3.517830 | 3.176680 |
+| Xavier | `oowaqh9h` | 3.515010 | 3.175450 |
+| Kaiming | `v5djg7aj` | 3.514938 | 3.175624 |
 
 ## Notes
 
-Use the training loss and gradient norm curves to assess early stability. Compare validation loss at the same optimizer step.
+Fixed 0.02 had the lowest validation loss at all 200 evaluations from step 30,100 through 50,000. Its final loss was 0.00199 below Xavier and 0.00216 below Kaiming. Each configuration ran once with seed 42, so the sweep cannot establish whether the advantage persists across seeds.
