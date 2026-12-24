@@ -18,7 +18,7 @@ Sharing second moments may reduce optimizer memory while matching AdamW's valida
 
 The matrix group contains hidden attention and MLP weights. The fallback group includes the tied embedding and output head, normalization weights, and attention sinks. Both groups use weight decay `0.05` on eligible parameters.
 
-When AdamW-mini handles matrices, it shares one second moment per query and key head (`qk_pre_head: true`) and one per value projection row (`v_pre_head: false`). The baseline and fallback-only run use standard AdamW second moments for matrices.
+When AdamW-mini handles matrices, it shares one second moment per query and key head (`qk_per_head: true`) and one per value projection row (`v_per_head: false`). The baseline and fallback-only run use standard AdamW second moments for matrices.
 
 All seven runs use Qwen3 51M with Kaiming normal initialization for hidden weights, tied embeddings, and seed 42. Training uses OpenWebText with custom 50K BPE, a 1% validation split, bf16, sequence length 1024, batch size 16, and 16 gradient accumulation steps.
 

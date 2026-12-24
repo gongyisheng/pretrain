@@ -654,9 +654,8 @@ class OptimizerConfig:
     def _post_init_muon(self, muon_cls: str, kwargs: dict) -> None:
         kwargs.setdefault("momentum", 0.95)
         kwargs.setdefault("nesterov", True)
-        # Enable pre-head Muon
-        kwargs.setdefault("qk_pre_head", True)
-        kwargs.setdefault("v_pre_head", False)
+        kwargs.setdefault("qk_per_head", True)
+        kwargs.setdefault("v_per_head", False)
         kwargs.setdefault("adjust_lr_fn", "original")
         _check_value(
             "adjust_lr_fn",

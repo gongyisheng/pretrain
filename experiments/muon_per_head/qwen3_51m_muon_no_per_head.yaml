@@ -23,9 +23,6 @@ model:
   pos_emb_kwargs:
     rope_theta: 10000.0
   dropout_embd: 0.0
-  init_method: kaiming
-  init_std: 0.02
-  init_distribution: normal
 
 data:
   dataset: openwebtext
@@ -38,11 +35,9 @@ training:
   batch_size: 16
   gradient_accumulation_steps: 16
   max_steps: 50000
-  device: cuda
   mixed_precision: bf16
-  enable_torch_compile: true
   grad_clip: 1.0
-  checkpoint_dir: checkpoints/adamw_mini_per_head/qwen3_51m_adamw_mini_qk_pre_head_on_v_pre_head_on/
+  checkpoint_dir: checkpoints/muon_per_head/qwen3_51m_muon_no_per_head/
   checkpoint_every: 5000
   eval_every: 100
   eval_steps: 100
@@ -54,28 +49,27 @@ optimizer:
   lr_scheduler_kwargs:
     warmup_steps: 1500
     min_lr: 1e-5
-  lr_mult: {}
   optimizer_kwargs:
     matrix:
-      optimizer_cls: adamw-mini
+      optimizer_cls: muonw
       optimizer_kwargs:
-        weight_decay: 0.05
-        betas:
-        - 0.9
-        - 0.99
-        adam_eps: 1e-8
-        qk_pre_head: true
-        v_pre_head: true
-    fallback:
-      optimizer_cls: adamw-mini
-      optimizer_kwargs:
-        weight_decay: 0.05
-        betas:
-        - 0.9
-        - 0.99
-        adam_eps: 1e-8
+        weight_decay: 0.1
+        momentum: 0.99
+        nesterov: true
+        adjust_lr_fn: match_rms_adamw
+        muon_eps: 1e-6
+        qk_per_head: false
+        v_per_head: false
 
+    fallback:
+      optimizer_cls: adamw
+      optimizer_kwargs:
+        weight_decay: 0.05
+        betas:
+        - 0.9
+        - 0.99
+        adam_eps: 1e-8
 logging:
-  wandb_project: pretrain-adamw-mini-per-head
-  wandb_run_name: qwen3-51m-adamw-mini-qk-pre-head-on-v-pre-head-on
+  wandb_project: pretrain-muon-per-head
+  wandb_run_name: qwen3-51m-muon-no-per-head
   log_every: 10
