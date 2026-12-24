@@ -547,6 +547,7 @@ optimizer:
 
 def test_training_config_defaults():
     cfg = TrainingConfig()
+    assert cfg.fused_linear_cross_entropy is True
     assert cfg.intra_doc_masking is True
     assert cfg.eval_train is False
     assert cfg.device == "auto"
@@ -1419,6 +1420,7 @@ def test_optimizer_config_composite_raise_error(kwargs):
 TRAINING_CONFIG_ERRORS = [
     {"mixed_precision": "fp8"},
     {"loss_fn": "huber"},
+    {"fused_linear_cross_entropy": 1},
     {"device": "tpu"},
 ]
 
@@ -1431,6 +1433,22 @@ def test_training_config_raise_error(kwargs):
 
 def test_training_config_device():
     assert TrainingConfig(device="cpu").device == "cpu"
+
+
+@pytest.mark.parametrize("include", [["*"], ["lm_*"], ["lm_head"]])
+def test_train_config_fused_linear_cross_entropy_quantized_head_raise_error(include):
+    quantization = QuantizationConfig(
+        enabled=True,
+        dtype={"weight": "int8", "act": "bf16", "grad_out": "bf16"},
+        include=include,
+        exclude=[],
+    )
+    with pytest.raises(ValueError):
+        TrainConfig(
+            model=ModelConfig(tie_word_embeddings=False),
+            training=TrainingConfig(fused_linear_cross_entropy=True),
+            quantization=quantization,
+        )
 
 
 # ==================== dropless MoE + precision guard ====================

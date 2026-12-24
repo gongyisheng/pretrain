@@ -371,8 +371,8 @@ class MetricsCollector:
     def on_eval_step(
         self,
         loss: float,
-        logits: torch.Tensor,
-        labels: torch.Tensor,
+        logits: torch.Tensor | None = None,
+        labels: torch.Tensor | None = None,
         model: torch.nn.Module | None = None,
         aux_loss: float | None = None,
         tokenizer=None,
@@ -384,6 +384,24 @@ class MetricsCollector:
         tokenizer (for bpb byte-counting) and eot_token_id (excluded from SFT
         accuracy) are passed per call rather than held on the tracker.
         """
+        if self.config.task == "sft":
+            if logits is None or labels is None:
+                raise ValueError("SFT evaluation requires logits and labels")
+            c, t = metric_utils.count_correct(logits, labels, exclude_id=eot_token_id)
+            self._eval_acc_correct += c
+            self._eval_acc_total += t
+
+        if tokenizer is not None and self.config.task == "pretrain":
+            if labels is None:
+                raise ValueError("bits per byte requires labels")
+            # Count loss-contributing tokens; decode them and count UTF-8 bytes.
+            keep = labels.reshape(-1) != -100
+            target_ids = labels.reshape(-1)[keep].tolist()
+            self._eval_bpb_tokens += len(target_ids)
+            self._eval_bpb_bytes += metric_utils.compute_decoded_byte_len(
+                tokenizer, target_ids
+            )
+
         self._eval_loss_sum += loss
         self._eval_n_batches += 1
         if aux_loss is not None:
@@ -392,20 +410,6 @@ class MetricsCollector:
         if self.is_moe:
             for i, meta in enumerate(model.forward_meta()):
                 self._eval_moe_expert_load[i].append(meta["expert_load"].clone())
-
-        if self.config.task == "sft":
-            c, t = metric_utils.count_correct(logits, labels, exclude_id=eot_token_id)
-            self._eval_acc_correct += c
-            self._eval_acc_total += t
-
-        if tokenizer is not None and self.config.task == "pretrain":
-            # Count loss-contributing tokens; decode them and count UTF-8 bytes.
-            keep = labels.reshape(-1) != -100
-            target_ids = labels.reshape(-1)[keep].tolist()
-            self._eval_bpb_tokens += len(target_ids)
-            self._eval_bpb_bytes += metric_utils.compute_decoded_byte_len(
-                tokenizer, target_ids
-            )
 
     def log_eval(
         self,

@@ -9,6 +9,7 @@ Single-GPU LLM pretraining in PyTorch, configured with YAML and logged to W&B. S
 ## Development
 
 - Code will be read and reviewed by humans, so prioritize readability with clear names and straightforward logic.
+- Prefer one-line docstrings. Add detail only when needed to explain behavior.
 - Update `README.md` only when explicitly requested by the user.
 - Run relevant tests before and after layer/model changes. Benchmark performance-sensitive changes with `benchmarks/bench_train.py` before and after.
 - Before GPU tests, training, or benchmarks, run `nvidia-smi` and pin a free device with `CUDA_VISIBLE_DEVICES=<idx>`. Do not assume GPU count or VRAM; training uses one device.
@@ -31,7 +32,9 @@ uv run pytest tests/fast/kernel tests/fast/quant tests/fast/metrics -n 12 --dist
 uv run pytest tests/e2e -n 0
 ```
 
-Keep test files API-focused and test only public APIs. Merge cases for the same API into one parameterized test and fold related properties into it rather than adding near-duplicates. Name general and error tests `test_<api>` and `test_<api>_raise_error`; name class/property variants `test_<class>_<api>_<property>` and `test_<class>_<api>_<property>_raise_error`; use `test_<api>_precision` for oracle checks.
+Test only public APIs. Group related cases and assertions in one test. When inputs are tightly coupled and only specific combinations make sense, use a `for` loop inside the test. Reserve `pytest.mark.parametrize` for independent inputs.
+
+Name general and error tests `test_<api>` and `test_<api>_raise_error`. Name class/property variants `test_<class>_<api>_<property>` and `test_<class>_<api>_<property>_raise_error`. Use `test_<api>_precision` for oracle checks.
 
 For kernel tests, put numerical precision and oracle tests in each backend's test module. Put validation and shape tests in the matching ops test module, and exercise them only through the ops API.
 

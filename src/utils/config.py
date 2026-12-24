@@ -18,6 +18,7 @@ from src.quant.constants import (
     QUANT_ROUNDING,
 )
 from src.quant.rotation import ROTATION_REGISTRY
+from src.quant.utils import should_quantize
 from src.training.loss import LOSS_REGISTRY
 from src.training.optimizer import (
     FALLBACK_OPTIMIZER_REGISTRY,
@@ -607,6 +608,7 @@ class TrainingConfig:
     device: str = "auto"  # "auto" (cuda if available else cpu) | "cuda" | "cpu"
     mixed_precision: str = "bf16"
     loss_fn: str = "cross_entropy"
+    fused_linear_cross_entropy: bool = True
     label_smoothing: float = 0.0  # for CE loss only
     enable_torch_compile: bool = True
     use_deterministic_algo: bool = False
@@ -617,13 +619,13 @@ class TrainingConfig:
     eval_steps: int = 25
     eval_batch_size: int = 16
     eval_train: bool = False  # for SFT
-    eval_generate: bool = False
     intra_doc_masking: bool = True
 
     def __post_init__(self):
         _check_value("device", self.device, _DEVICES)
         _check_value("mixed_precision", self.mixed_precision, _MIXED_PRECISION)
         _check_value("loss_fn", self.loss_fn, LOSS_REGISTRY)
+        _check_type("fused_linear_cross_entropy", self.fused_linear_cross_entropy, bool)
 
 
 @dataclass
@@ -759,6 +761,15 @@ class TrainConfig:
                 tensor_dtypes = self.quantization.dtype.setdefault(tensor, {})
                 for gemm in gemms:
                     tensor_dtypes.setdefault(gemm, amp_dtype)
+            if (
+                self.training.loss_fn == "cross_entropy"
+                and self.training.fused_linear_cross_entropy
+                and not self.model.tie_word_embeddings
+                and should_quantize("lm_head", self.quantization)
+            ):
+                raise ValueError(
+                    "fused_linear_cross_entropy requires an unquantized lm_head"
+                )
 
     def _post_init_model_training_config(self):
         m = self.model

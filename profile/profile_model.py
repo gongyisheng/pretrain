@@ -27,7 +27,6 @@ import torch
 sys.path.insert(0, ".")
 
 from src.model import build_model
-from src.training.loss import compute_loss
 from src.utils.config import load_config
 from src.utils.masking_utils import build_causal_attention_mask
 
@@ -88,17 +87,18 @@ def main():
     def step():
         torch.cuda.nvtx.range_push("forward")
         with torch.amp.autocast(device, dtype=amp_dtype, enabled=use_amp):
-            logits, aux_loss = model(
-                input_ids, position_ids=position_ids, attn_masks=attn_masks
-            )
-            loss = compute_loss(
-                logits,
-                labels,
-                config.training.loss_fn,
+            output = model(
+                input_ids,
+                position_ids,
+                attn_masks,
+                return_logits=False,
+                return_loss=True,
+                labels=labels,
                 label_smoothing=config.training.label_smoothing,
             )
-            if aux_loss is not None:
-                loss = loss + aux_loss
+            loss = output.loss
+            if output.aux_loss is not None:
+                loss = loss + output.aux_loss
         torch.cuda.nvtx.range_pop()
         if not args.forward_only:
             torch.cuda.nvtx.range_push("backward")

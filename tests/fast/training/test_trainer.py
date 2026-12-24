@@ -1,3 +1,4 @@
+import math
 import os
 import tempfile
 
@@ -22,7 +23,7 @@ pytestmark = cuda_only
 
 @pytest.fixture
 def mock_memmap(monkeypatch):
-    """Replace np.memmap with a dict-backed lookup keyed by path string."""
+    """Replace np.memmap with a dictionary keyed by file path."""
     storage: dict[str, np.ndarray] = {}
 
     def fake_memmap(path, dtype, mode):
@@ -33,14 +34,14 @@ def mock_memmap(monkeypatch):
 
 
 def _seed_data(mock_memmap, tmp_dir):
-    """Register fake train.bin / val.bin in the memmap mock."""
+    """Seed mock training and validation data."""
     tokens = np.arange(4096, dtype=np.uint16)
     mock_memmap[os.path.join(tmp_dir, "train.bin")] = tokens
     mock_memmap[os.path.join(tmp_dir, "val.bin")] = tokens[:512]
 
 
 def _tiny_config(tmp_dir):
-    """Tiny GPT-2 trainer config; tokenizer_path empty so no tokenizer is loaded."""
+    """Build a tiny GPT-2 config without a tokenizer."""
     return TrainConfig(
         max_seq_len=64,
         model=ModelConfig(
@@ -99,7 +100,7 @@ def _tiny_config(tmp_dir):
 
 
 def _tiny_moe_config(tmp_dir):
-    """Tiny qwen3_moe trainer config; tokenizer_path empty so no tokenizer is loaded."""
+    """Build a tiny Qwen3 MoE config without a tokenizer."""
     return TrainConfig(
         max_seq_len=64,
         model=ModelConfig(
@@ -159,12 +160,34 @@ def _tiny_moe_config(tmp_dir):
     )
 
 
-def test_trainer_runs_without_error(mock_memmap):
+@pytest.mark.parametrize("task", ["pretrain", "sft"])
+def test_trainer_runs_without_error(mock_memmap, task):
     with tempfile.TemporaryDirectory() as tmp:
         _seed_data(mock_memmap, tmp)
-        trainer = Trainer(_tiny_config(tmp), wandb_enabled=False)
+        config = _tiny_config(tmp)
+        config.task = task
+        if task == "sft":
+            for split in ("train", "val"):
+                tokens = mock_memmap[os.path.join(tmp, f"{split}.bin")]
+                mock_memmap[os.path.join(tmp, f"{split}_targets.bin")] = np.ones_like(
+                    tokens, dtype=np.uint8
+                )
+            config.training.eval_train = True
+        trainer = Trainer(config, wandb_enabled=False)
+        eval_outputs = []
+
+        def record_outputs(module, inputs, output):
+            if not module.training:
+                eval_outputs.append(
+                    (output.logits is not None, output.loss is not None)
+                )
+
+        trainer.model.register_forward_hook(record_outputs)
         trainer.train()
         assert trainer.step == 5
+        assert eval_outputs[0] == (task == "sft", True)
+        if task == "sft":
+            assert eval_outputs[-1] == (True, False)
 
 
 def test_trainer_saves_checkpoint(mock_memmap):
@@ -180,6 +203,11 @@ def test_trainer_loss_decreases(mock_memmap):
     with tempfile.TemporaryDirectory() as tmp:
         _seed_data(mock_memmap, tmp)
         config = _tiny_config(tmp)
+        config.model.vocab_size = 128
+        mock_memmap[os.path.join(tmp, "train.bin")] %= config.model.vocab_size
+        config.training.loss_fn = "cross_entropy"
+        config.training.fused_linear_cross_entropy = True
+        config.training.gradient_accumulation_steps = 2
         config.training.max_steps = 20
         config.training.eval_every = 100
         config.training.checkpoint_every = 100
@@ -196,9 +224,17 @@ def test_trainer_loss_decreases(mock_memmap):
 def test_trainer_moe_runs_without_error(mock_memmap):
     with tempfile.TemporaryDirectory() as tmp:
         _seed_data(mock_memmap, tmp)
-        trainer = Trainer(_tiny_moe_config(tmp), wandb_enabled=False)
+        config = _tiny_moe_config(tmp)
+        config.training.fused_linear_cross_entropy = True
+        trainer = Trainer(config, wandb_enabled=False)
+        logged = []
+        trainer.logger.register_on_log_hook(
+            lambda step, metrics: logged.append(metrics)
+        )
         trainer.train()
         assert trainer.step == 5
+        assert math.isfinite(logged[-1]["train/aux_loss"])
+        assert logged[-1]["train-act/norm/lm_head"] > 0
 
 
 def test_trainer_rejects_unknown_loss_fn(mock_memmap):
@@ -217,9 +253,7 @@ def test_trainer_rejects_unknown_loss_fn(mock_memmap):
 
 
 def test_quant_metrics_without_quantization(mock_memmap):
-    """With quantization disabled, the install pass finds no quantized sites, so
-    there is no accumulator to fold into and no train-quant/ key is dispatched --
-    independent of log_quant_metrics, which now defaults to True."""
+    """Verify that disabling quantization suppresses quantization metrics."""
     with tempfile.TemporaryDirectory() as tmp:
         _seed_data(mock_memmap, tmp)
         trainer = Trainer(_tiny_config(tmp), wandb_enabled=False)
@@ -242,7 +276,7 @@ def _tiny_quant_config(
     enabled_after_steps=0,
     enabled_before_steps=None,
 ):
-    """Tiny CUDA trainer with quantization and quantization metrics enabled."""
+    """Build a tiny CUDA config with quantization and its metrics enabled."""
     cfg = _tiny_config(tmp_dir)
     cfg.training = TrainingConfig(
         batch_size=4,
@@ -384,8 +418,7 @@ def test_trainer_resume_quantization_window(
 
 
 def test_activation_norms_reach_both_train_and_val_keys(mock_memmap):
-    """One run, both windows: the train window opens on a log step, the val window
-    on every eval."""
+    """Verify LM head activation logging during training and validation."""
     with tempfile.TemporaryDirectory() as tmp:
         _seed_data(mock_memmap, tmp)
         cfg = _tiny_config(tmp)
@@ -400,18 +433,12 @@ def test_activation_norms_reach_both_train_and_val_keys(mock_memmap):
         )
         trainer.train()
 
-        assert any(k.startswith("train-act/norm/") for m in logged for k in m)
-        assert any(k.startswith("val-act/norm/") for m in logged for k in m)
+        assert any(m.get("train-act/norm/lm_head", 0) > 0 for m in logged)
+        assert any(m.get("val-act/norm/lm_head", 0) > 0 for m in logged)
 
 
 def test_quant_diagnostics_do_not_change_training(mock_memmap):
-    """The diagnostic pass runs its own fwd/bwd; the trained loss must not move.
-
-    Dropout is on so the training forward consumes RNG — without the diagnostic's
-    RNG restore its own forward advances the stream and the next step's loss moves.
-    Needs >2 steps: loss logging is deferred one step (losses[0] is always 0.0), so
-    a run of 2 only ever reports step 1's loss, which precedes every diagnostic.
-    """
+    """Verify that quantization diagnostics preserve training loss with dropout."""
     losses = {}
     for log_quant_metrics in (False, True):
         with tempfile.TemporaryDirectory() as tmp:

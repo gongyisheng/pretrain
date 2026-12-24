@@ -354,10 +354,8 @@ def train(*, batch_size: int, ga: int, n_steps: int, data_path: str | None,
         if (step + 1) % log_every == 0 or step == 0:
             losses.append((step + 1, accum_t.item()))
 
-        # Match the project's eval cadence: every 100 steps run a few forward
-        # passes in eval mode. _generate_sample iterates with varying seq
-        # lengths (1, 2, ..., 50), each new shape triggering torch.compile
-        # recompilation -- which amplifies the bug.
+        # Vary eval sequence lengths from 1 to 50 to trigger torch.compile
+        # recompilation and amplify the bug.
         if (step + 1) % 100 == 0:
             model.eval()
             with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):

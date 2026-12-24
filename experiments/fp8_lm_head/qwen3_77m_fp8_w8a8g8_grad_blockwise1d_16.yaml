@@ -61,6 +61,7 @@ training:
   gradient_accumulation_steps: 16
   max_steps: 50000
   mixed_precision: bf16
+  fused_linear_cross_entropy: false
   grad_clip: 1.0
   checkpoint_dir: checkpoints/fp8_lm_head/qwen3_77m_fp8_w8a8g8_grad_blockwise1d_16/
   checkpoint_every: 5000

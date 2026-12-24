@@ -1,19 +1,37 @@
 import math
 from functools import partial
+from typing import NamedTuple
 
 import torch.nn as nn
+from torch import Tensor
 
+from src.kernel.ops.lm_head import fused_linear_cross_entropy
 from src.layers.block import TransformerBlock
 from src.layers.mlp import MoERouter, SparseMoEBlock
 from src.layers.norm import NORM_REGISTRY
 from src.layers.pos_emb import POS_EMB_REGISTRY
+from src.training.loss import compute_loss
 from src.utils.config import ModelConfig
 
 
+class TransformerLMOutput(NamedTuple):
+    logits: Tensor | None
+    loss: Tensor | None
+    aux_loss: Tensor | None
+
+
 class TransformerLM(nn.Module):
-    def __init__(self, config: ModelConfig, max_seq_len: int = 1024):
+    def __init__(
+        self,
+        config: ModelConfig,
+        max_seq_len: int = 1024,
+        loss_fn: str = "cross_entropy",
+        fused_linear_cross_entropy: bool = True,
+    ):
         super().__init__()
         self.config = config
+        self.loss_fn = loss_fn
+        self.fused_linear_cross_entropy = fused_linear_cross_entropy
 
         # Pad vocab to multiple of 128 for better matmul alignment.
         pad = 128
@@ -95,11 +113,7 @@ class TransformerLM(nn.Module):
 
     @staticmethod
     def compute_flops(config: ModelConfig, max_seq_len: int) -> int:
-        """Forward FLOPs per token: the sum of each block's `compute_flops` plus
-        the final norm and lm_head. Summed per-layer (not n_layers × one block)
-        because some residual strategies are depth-dependent. The backward
-        multiplier is applied by the caller. Embedding lookup and RoPE are 0.
-        """
+        """Estimate forward FLOPs per token."""
         blocks = sum(
             TransformerBlock.compute_flops(config, max_seq_len, i)
             for i in range(config.n_layers)
@@ -112,13 +126,7 @@ class TransformerLM(nn.Module):
 
     @staticmethod
     def compute_parameters(config: ModelConfig, max_seq_len: int) -> dict[str, int]:
-        """Analytic {total, non_emb, active_non_emb} param counts, mirroring
-        `compute_parameters` summed up from each block. Reproduces the live model's
-        `sum(p.numel())` exactly: vocab is padded to a multiple of 128, tied
-        lm_head shares the token-embedding weight, and learned pos_emb is counted
-        as an embedding (excluded from non_emb). For MoE, active_non_emb counts
-        only the k routed experts per layer; for dense it equals non_emb.
-        """
+        """Count total, non-embedding, and active non-embedding parameters."""
         d_model = config.d_model
         pad = 128
         padded_vocab = ((config.vocab_size + pad - 1) // pad) * pad
@@ -154,7 +162,22 @@ class TransformerLM(nn.Module):
             "active_non_emb": active_non_emb,
         }
 
-    def forward(self, idx, position_ids, attn_masks, return_logits=True):
+    def forward(
+        self,
+        idx,
+        position_ids,
+        attn_masks,
+        return_logits=True,
+        return_loss=False,
+        labels=None,
+        label_smoothing=0.0,
+    ) -> TransformerLMOutput:
+        """Return the requested logits and loss, plus any auxiliary MoE loss."""
+        if not return_logits and not return_loss:
+            raise ValueError("request logits, loss, or both")
+        if return_loss and labels is None:
+            raise ValueError("labels are required when return_loss=True")
+
         x = self.token_emb(idx)
         if self.pos_emb is not None:
             x = self.pos_emb(x)
@@ -174,9 +197,22 @@ class TransformerLM(nn.Module):
                 aux_total = aux_loss if aux_total is None else aux_total + aux_loss
 
         x = self.ln_f(x)
-        if not return_logits:
-            return x
-        return self.lm_head(x), aux_total
+        if (
+            return_loss
+            and not return_logits
+            and self.loss_fn == "cross_entropy"
+            and self.fused_linear_cross_entropy
+        ):
+            loss = fused_linear_cross_entropy(
+                x, self.lm_head.weight, labels, self.lm_head.bias, label_smoothing
+            )
+            return TransformerLMOutput(None, loss, aux_total)
+
+        logits = self.lm_head(x)
+        loss = None
+        if return_loss:
+            loss = compute_loss(logits, labels, self.loss_fn, label_smoothing)
+        return TransformerLMOutput(logits if return_logits else None, loss, aux_total)
 
     def post_step(self):
         for module in self.modules():
@@ -184,15 +220,7 @@ class TransformerLM(nn.Module):
                 module.post_step()
 
     def forward_meta(self) -> list[dict]:
-        """Per-layer metadata produced by the forward pass (side-channel to the
-        returned logits/aux loss), one dict per sublayer that exposes it, in
-        layer order. Dispatches to each sublayer's forward_meta like post_step;
-        [] for dense models.
-
-        Mode follows self.training: in train mode, routing counts accumulated
-        across micro-batches (reset per optim step); in eval mode, the current
-        batch's counts.
-        """
+        """Return MoE routing metadata in layer order."""
         meta = []
         for module in self.modules():
             if module is not self and hasattr(module, "forward_meta"):

@@ -14,7 +14,7 @@ from src.model import build_model
 from src.model.transformer import TransformerLM
 from src.training.optimizer import CompositeOptimizer, build_optimizer
 from src.metrics import functional as metric_utils
-from src.utils.config import ModelConfig, OptimizerConfig, TrainConfig
+from src.utils.config import ModelConfig, OptimizerConfig, TrainConfig, TrainingConfig
 from tests.fast.layers.helper import (
     ATTN_IMPLEMENTATION,
     make_attn_mask,
@@ -152,11 +152,12 @@ _CFG_FACTORIES = {
 
 
 class _FakeTrainConfig:
-    """Minimal object accepted by build_model (needs .model and .max_seq_len)."""
+    """Minimal config for build_model."""
 
     def __init__(self, model_cfg: ModelConfig):
         self.model = model_cfg
         self.max_seq_len = 128
+        self.training = TrainingConfig()
 
 
 # ---------------------------------------------------------------------------
@@ -171,9 +172,7 @@ def _populate_grads(model, vocab_size: int, impl: str):
     attn_mask, _ = make_attn_mask("causal", impl, position_ids, torch.float32)
     attn_masks = [attn_mask] * model.config.n_layers
     out = model(idx, position_ids=position_ids, attn_masks=attn_masks)
-    # MoE models return (logits, aux_loss)
-    logits = out[0] if isinstance(out, tuple) else out
-    logits.sum().backward()
+    out.logits.sum().backward()
 
 
 def _expected_grad_keys(model: torch.nn.Module) -> set[str]:
