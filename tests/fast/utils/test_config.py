@@ -1313,7 +1313,7 @@ def test_optimizer_config_adamh_matrix_defaults():
     assert config.optimizer_kwargs["matrix"]["optimizer_kwargs"] == {
         "betas": (0.9, 0.99),
         "adam_eps": 1e-8,
-        "hyperball_eps": 1e-10,
+        "hyperball_eps": 1e-6,
         "weight_decay": 0.1,
         "fused": False,
     }
@@ -1334,7 +1334,7 @@ def test_load_config_composite(tmp_path):
         "optimizer_kwargs": {
             "matrix": {
                 "optimizer_cls": "muonh",
-                "optimizer_kwargs": {"ns_steps": 3, "muon_eps": "1e-6"},
+                "optimizer_kwargs": {"ns_steps": 3},
             },
             "fallback": {"optimizer_cls": "lion"},
         },
@@ -1347,7 +1347,7 @@ def test_load_config_composite(tmp_path):
     assert kwargs["matrix"]["optimizer_kwargs"]["adjust_lr_fn"] == "original"
     assert kwargs["matrix"]["optimizer_kwargs"]["ns_steps"] == 3
     assert kwargs["matrix"]["optimizer_kwargs"]["muon_eps"] == 1e-6
-    assert kwargs["matrix"]["optimizer_kwargs"]["hyperball_eps"] == 1e-10
+    assert kwargs["matrix"]["optimizer_kwargs"]["hyperball_eps"] == 1e-6
     assert kwargs["matrix"]["optimizer_kwargs"]["qk_per_head"] is True
     assert kwargs["matrix"]["optimizer_kwargs"]["v_per_head"] is False
     assert kwargs["fallback"]["optimizer_kwargs"]["foreach"] is True
@@ -1355,12 +1355,14 @@ def test_load_config_composite(tmp_path):
         path,
         [
             "optimizer.optimizer_kwargs.matrix.optimizer_cls=muonw",
+            "optimizer.optimizer_kwargs.matrix.optimizer_kwargs.muon_eps=1e-7",
             "optimizer.optimizer_kwargs.matrix.optimizer_kwargs.qk_per_head=false",
             "optimizer.optimizer_kwargs.matrix.optimizer_kwargs.v_per_head=true",
         ],
     )
     options = config.optimizer.optimizer_kwargs["matrix"]["optimizer_kwargs"]
     assert options["adjust_lr_fn"] == "original"
+    assert options["muon_eps"] == 1e-7
     assert options["qk_per_head"] is False
     assert options["v_per_head"] is True
 

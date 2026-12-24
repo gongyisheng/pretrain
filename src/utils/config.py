@@ -640,7 +640,7 @@ class OptimizerConfig:
         kwargs.setdefault("adam_eps", 1e-8)
         kwargs.setdefault("weight_decay", 0.1)
         if adam_cls == "adamh":
-            kwargs.setdefault("hyperball_eps", 1e-10)
+            kwargs.setdefault("hyperball_eps", 1e-6)
         if adam_cls in ("adamh", "adamw-mini", "adamc-mini"):
             kwargs["fused"] = False
         else:
@@ -662,10 +662,10 @@ class OptimizerConfig:
             kwargs["adjust_lr_fn"],
             ("original", "match_rms_adamw"),
         )
-        kwargs.setdefault("muon_eps", 1e-8)
+        kwargs.setdefault("muon_eps", 1e-6)
         kwargs.setdefault("weight_decay", 0.1)
         if muon_cls == "muonh":
-            kwargs.setdefault("hyperball_eps", 1e-10)
+            kwargs.setdefault("hyperball_eps", 1e-6)
 
     def __post_init__(self):
         _check_value("optimizer_cls", self.optimizer_cls, ("composite",))
