@@ -824,17 +824,17 @@ def test_build_optimizer_composite_matrix_optimizer(case):
 
 
 def _assert_muon_per_head_precision(
-    model, matrix_cls, qk_pre_head, v_pre_head, split_weight
+    model, matrix_cls, qk_per_head, v_per_head, split_weight
 ):
     cfg = _make_cfg(
         matrix_optimizer_cls=matrix_cls, lr_mult={"q(_b)?_proj": 0.5, "kv_b_proj": 0.75}
     )
     options = cfg.optimizer.optimizer_kwargs["matrix"]["optimizer_kwargs"]
-    options.update(weight_decay=0.4, ns_steps=2, qk_pre_head=False, v_pre_head=False)
+    options.update(weight_decay=0.4, ns_steps=2, qk_per_head=False, v_per_head=False)
     cfg.optimizer.optimizer_kwargs["fallback"]["optimizer_kwargs"]["fused"] = False
     reference_cfg = copy.deepcopy(cfg)
     options.update(
-        qk_pre_head=qk_pre_head, v_pre_head=v_pre_head, ns_max_batch_elems=64
+        qk_per_head=qk_per_head, v_per_head=v_per_head, ns_max_batch_elems=64
     )
     optimizer = build_optimizer(model, cfg)
     scheduler = build_scheduler(optimizer, cfg)
@@ -869,9 +869,9 @@ def _assert_muon_per_head_precision(
 
 
 @pytest.mark.parametrize("matrix_cls", MUON_MATRIX_CLASSES)
-@pytest.mark.parametrize("qk_pre_head", [False, True])
-@pytest.mark.parametrize("v_pre_head", [False, True])
-def test_build_optimizer_gqa_per_head_precision(matrix_cls, qk_pre_head, v_pre_head):
+@pytest.mark.parametrize("qk_per_head", [False, True])
+@pytest.mark.parametrize("v_per_head", [False, True])
+def test_build_optimizer_gqa_per_head_precision(matrix_cls, qk_per_head, v_per_head):
     torch.manual_seed(23)
     model = torch.nn.ModuleDict(
         {
@@ -882,8 +882,8 @@ def test_build_optimizer_gqa_per_head_precision(matrix_cls, qk_pre_head, v_pre_h
 
     def split_weight(name, tensor):
         attention, _, projection = name.partition(".")
-        if (qk_pre_head and projection in ("q_proj.weight", "k_proj.weight")) or (
-            v_pre_head and projection == "v_proj.weight"
+        if (qk_per_head and projection in ("q_proj.weight", "k_proj.weight")) or (
+            v_per_head and projection == "v_proj.weight"
         ):
             if attention == "mha":
                 return [tensor.reshape(2, 8, 16)]
@@ -893,14 +893,14 @@ def test_build_optimizer_gqa_per_head_precision(matrix_cls, qk_pre_head, v_pre_h
         return [tensor]
 
     _assert_muon_per_head_precision(
-        model, matrix_cls, qk_pre_head, v_pre_head, split_weight
+        model, matrix_cls, qk_per_head, v_per_head, split_weight
     )
 
 
 @pytest.mark.parametrize("matrix_cls", MUON_MATRIX_CLASSES)
-@pytest.mark.parametrize("qk_pre_head", [False, True])
-@pytest.mark.parametrize("v_pre_head", [False, True])
-def test_build_optimizer_mla_per_head_precision(matrix_cls, qk_pre_head, v_pre_head):
+@pytest.mark.parametrize("qk_per_head", [False, True])
+@pytest.mark.parametrize("v_per_head", [False, True])
+def test_build_optimizer_mla_per_head_precision(matrix_cls, qk_per_head, v_per_head):
     torch.manual_seed(23)
     mla_kwargs = {
         "d_model": 16,
@@ -919,34 +919,34 @@ def test_build_optimizer_mla_per_head_precision(matrix_cls, qk_pre_head, v_pre_h
     )
 
     def split_weight(name, tensor):
-        if (qk_pre_head or v_pre_head) and name.endswith("kv_b_proj.weight"):
+        if (qk_per_head or v_per_head) and name.endswith("kv_b_proj.weight"):
             keys, values = tensor.reshape(4, 10, 5).split([4, 6], dim=1)
             return [
-                keys if qk_pre_head else keys.reshape(16, 5),
-                values if v_pre_head else values.reshape(24, 5),
+                keys if qk_per_head else keys.reshape(16, 5),
+                values if v_per_head else values.reshape(24, 5),
             ]
-        if qk_pre_head and name == "mla.q_proj.weight":
+        if qk_per_head and name == "mla.q_proj.weight":
             return [tensor.reshape(4, 8, 16)]
-        if qk_pre_head and name == "compressed.q_b_proj.weight":
+        if qk_per_head and name == "compressed.q_b_proj.weight":
             return [tensor.reshape(4, 8, 7)]
         return [tensor]
 
     _assert_muon_per_head_precision(
-        model, matrix_cls, qk_pre_head, v_pre_head, split_weight
+        model, matrix_cls, qk_per_head, v_per_head, split_weight
     )
 
 
 @pytest.mark.parametrize(
-    "change", ["matrix_cls", "fallback_cls", "qk_pre_head", "v_pre_head", "head_count"]
+    "change", ["matrix_cls", "fallback_cls", "qk_per_head", "v_per_head", "head_count"]
 )
 def test_compositeoptimizer_load_state_dict_raise_error(change):
-    def setup(n_heads, matrix_cls, fallback_cls, qk_pre_head, v_pre_head=False):
+    def setup(n_heads, matrix_cls, fallback_cls, qk_per_head, v_per_head=False):
         model = MultiHeadAttention(16, n_heads=n_heads)
         cfg = _make_cfg(
             matrix_optimizer_cls=matrix_cls, fallback_optimizer_cls=fallback_cls
         )
         cfg.optimizer.optimizer_kwargs["matrix"]["optimizer_kwargs"].update(
-            qk_pre_head=qk_pre_head, v_pre_head=v_pre_head
+            qk_per_head=qk_per_head, v_per_head=v_per_head
         )
         return model, build_optimizer(model, cfg)
 
@@ -954,8 +954,8 @@ def test_compositeoptimizer_load_state_dict_raise_error(change):
         2,
         "muonw",
         "adamw",
-        change in ("qk_pre_head", "v_pre_head", "head_count"),
-        change == "v_pre_head",
+        change in ("qk_per_head", "v_per_head", "head_count"),
+        change == "v_per_head",
     )
     for param in model.parameters():
         param.grad = torch.ones_like(param)
@@ -964,7 +964,7 @@ def test_compositeoptimizer_load_state_dict_raise_error(change):
         4 if change == "head_count" else 2,
         "muons" if change == "matrix_cls" else "muonw",
         "lion" if change == "fallback_cls" else "adamw",
-        change in ("v_pre_head", "head_count"),
+        change in ("v_per_head", "head_count"),
     )
     restored_model.load_state_dict(model.state_dict())
     with pytest.raises(ValueError):
@@ -1562,10 +1562,10 @@ def test_adamhoptimizer_add_param_group():
 
 @pytest.mark.parametrize("matrix_cls", MUON_MATRIX_CLASSES)
 @pytest.mark.parametrize("fallback_cls", ["adamw", "lion"])
-@pytest.mark.parametrize("qk_pre_head", [False, True])
-@pytest.mark.parametrize("v_pre_head", [False, True])
+@pytest.mark.parametrize("qk_per_head", [False, True])
+@pytest.mark.parametrize("v_per_head", [False, True])
 def test_compositeoptimizer_state_dict(
-    matrix_cls, fallback_cls, qk_pre_head, v_pre_head
+    matrix_cls, fallback_cls, qk_per_head, v_per_head
 ):
     cfg = _make_cfg(tie=False)
     fallback_kwargs = {} if fallback_cls == "lion" else {"fused": False}
@@ -1576,8 +1576,8 @@ def test_compositeoptimizer_state_dict(
             "matrix": {
                 "optimizer_cls": matrix_cls,
                 "optimizer_kwargs": {
-                    "qk_pre_head": qk_pre_head,
-                    "v_pre_head": v_pre_head,
+                    "qk_per_head": qk_per_head,
+                    "v_per_head": v_per_head,
                 },
             },
             "fallback": {

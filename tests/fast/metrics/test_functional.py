@@ -433,11 +433,11 @@ def test_compute_effective_lr_muon(momentum, tall_rate, wide_rate, total):
 
 
 @pytest.mark.parametrize("matrix_cls", ["muonw", "muonh"])
-@pytest.mark.parametrize("qk_pre_head", [False, True])
-@pytest.mark.parametrize("v_pre_head", [False, True])
-def test_compute_effective_lr_muon_per_head(matrix_cls, qk_pre_head, v_pre_head):
+@pytest.mark.parametrize("qk_per_head", [False, True])
+@pytest.mark.parametrize("v_per_head", [False, True])
+def test_compute_effective_lr_muon_per_head(matrix_cls, qk_per_head, v_per_head):
     # Two scalar keys with radii 1 and 3, and two values with radii 2 and 0.
-    layout = ((1, qk_pre_head), (2, v_pre_head)) if qk_pre_head or v_pre_head else None
+    layout = ((1, qk_per_head), (2, v_per_head)) if qk_per_head or v_per_head else None
     weight = torch.nn.Parameter(
         torch.tensor([1.0, 2.0, 0.0, 3.0, 0.0, 0.0]).view(-1, 1)
     )
@@ -460,7 +460,7 @@ def test_compute_effective_lr_muon_per_head(matrix_cls, qk_pre_head, v_pre_head)
         {"eff_lr/kv": rate, "eff_lr_muon": rate}
     )
     ratios = metric_utils.compute_eps_bound_ratios(optimizer)
-    expected = 1 / 3 if qk_pre_head else 0
+    expected = 1 / 3 if qk_per_head else 0
     assert (
         ratios["muon_eps_bound_ratio"] == ratios["muon_eps_bound_ratio/kv"] == expected
     )

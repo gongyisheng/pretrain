@@ -64,8 +64,8 @@ optimizer:
         - 0.9
         - 0.99
         adam_eps: 1e-8
-        qk_pre_head: true
-        v_pre_head: false
+        qk_per_head: true
+        v_per_head: false
     fallback:
       optimizer_cls: adamw
       optimizer_kwargs:

@@ -916,12 +916,12 @@ def build_optimizer(
     patterns = [(re.compile(k), k) for k in config.optimizer.lr_mult.keys()]
     matrix_kwargs = matrix["optimizer_kwargs"].copy()
     head_layouts = {}
-    qk_pre_head = matrix_kwargs.pop("qk_pre_head", True)
-    v_pre_head = matrix_kwargs.pop("v_pre_head", False)
+    qk_per_head = matrix_kwargs.pop("qk_per_head", True)
+    v_per_head = matrix_kwargs.pop("v_per_head", False)
     if issubclass(matrix_cls, (MuonOptimizer, AdamWMiniOptimizer)) and (
-        qk_pre_head or v_pre_head
+        qk_per_head or v_per_head
     ):
-        per_head = {"q": qk_pre_head, "k": qk_pre_head, "v": v_pre_head}
+        per_head = {"q": qk_per_head, "k": qk_per_head, "v": v_per_head}
         for module in model.modules():
             if not hasattr(module, "head_layouts"):
                 continue

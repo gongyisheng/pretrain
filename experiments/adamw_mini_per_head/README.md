@@ -2,20 +2,19 @@
 
 ## Hypothesis
 
-Sharing a second moment across an attention head may affect validation loss differently for query and key projections than for value projections. This sweep varies the two settings independently at a peak learning rate of `1e-2`.
+Sharing one second moment per query and key head may reduce optimizer memory without hurting validation loss. Extending the same grouping to value heads may save more memory. All three runs use a peak learning rate of `1e-2`.
 
 ## Setup
 
-| Config | `qk_pre_head` | `v_pre_head` | Approx. parameters |
+| Config | `qk_per_head` | `v_per_head` | Approx. parameters |
 |---|---|---|---:|
-| `qwen3_51m_adamw_mini_qk_pre_head_on_v_pre_head_on` | on | on | 50.93M |
-| `qwen3_51m_adamw_mini_qk_pre_head_on_v_pre_head_off` | on | off | 50.93M |
-| `qwen3_51m_adamw_mini_qk_pre_head_off_v_pre_head_on` | off | on | 50.93M |
-| `qwen3_51m_adamw_mini_qk_pre_head_off_v_pre_head_off` | off | off | 50.93M |
+| `qwen3_51m_adamw_mini_no_per_head` | false | false | 50.93M |
+| `qwen3_51m_adamw_mini_qk_per_head` | true | false | 50.93M |
+| `qwen3_51m_adamw_mini_qkv_per_head` | true | true | 50.93M |
 
-Each setting selects one second moment per head when on and one per output row when off. Qwen3 51M has eight layers, each with eight query heads, four key heads, and four value heads. Each head spans 64 rows.
+Each projection stores one second moment per head when its flag is true and one per output row otherwise. Qwen3 51M has eight layers, each with eight query heads, four key heads, and four value heads. Each head spans 64 rows.
 
-All four runs use AdamW-mini for both matrix and fallback parameters, with weight decay `0.05` on eligible weights, betas `(0.9, 0.99)`, and epsilon `1e-8`. Hidden weights use Kaiming normal initialization. The tied embedding uses a normal distribution with standard deviation `0.02`. The on/off combination matches the original AdamW-mini run at `1e-2`.
+All three runs use AdamW-mini for both matrix and fallback parameters, with weight decay `0.05` on eligible weights, betas `(0.9, 0.99)`, and epsilon `1e-8`. Hidden weights use Kaiming normal initialization. The tied embedding uses a normal distribution with standard deviation `0.02`.
 
 Training uses OpenWebText with custom 50K BPE, a 1% validation split, seed 42, bf16, sequence length 1024, batch size 16, and 16 gradient accumulation steps. The 50,000-step schedule uses 1,500 warmup steps and cosine decay to `1e-5`. Each run evaluates 100 batches every 100 steps and saves a checkpoint every 5,000 steps.
 
@@ -29,19 +28,18 @@ gpu=0
 CUDA_VISIBLE_DEVICES="$gpu" bash experiments/adamw_mini_per_head/run.sh
 ```
 
-The launcher follows the table order and forwards CLI overrides to all four runs. Checkpoints go under `checkpoints/adamw_mini_per_head/<config>/`. The W&B project is `pretrain-adamw-mini-per-head`.
+The launcher follows the table order and forwards CLI overrides to all three runs. Checkpoints go under `checkpoints/adamw_mini_per_head/<config>/`. The W&B project is `pretrain-adamw-mini-per-head`.
 
 ## Results
 
 The counts below cover the Q, K, and V second moments across all eight layers. Full training results are pending.
 
-| Q/K | V | Second moments | Final validation loss | Final validation BPB |
-|---|---|---:|---:|---:|
-| on | on | 128 | — | — |
-| on | off | 2,144 | — | — |
-| off | on | 6,176 | — | — |
-| off | off | 8,192 | — | — |
+| Per-head projections | Second moments | Final validation loss | Final validation BPB |
+|---|---:|---:|---:|
+| None | 8,192 | — | — |
+| Q/K | 2,144 | — | — |
+| Q/K/V | 128 | — | — |
 
 ## Notes
 
-Compare `val/loss` and `val/bpb` at equal steps. Hold V fixed to measure the effect of sharing Q/K moments, then hold Q/K fixed to measure the effect of sharing V moments.
+Compare `val/loss` and `val/bpb` at equal steps. The first two runs isolate the effect of grouping Q/K by head. The last two isolate the additional effect of grouping V by head.
