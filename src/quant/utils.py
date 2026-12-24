@@ -1,4 +1,5 @@
 import fnmatch
+from typing import TYPE_CHECKING
 
 import torch
 
@@ -11,7 +12,9 @@ from src.quant.constants import (
     _STR_TO_QMAX,
     _STR_TO_QMIN,
 )
-from src.utils.config import QuantizationConfig
+
+if TYPE_CHECKING:
+    from src.utils.config import QuantizationConfig
 
 
 def str_to_dtype(fmt: str) -> torch.dtype:
@@ -57,7 +60,7 @@ def resolve_scale(scale_cfg: dict, tensor: str) -> dict:
     }
 
 
-def should_quantize(fqn: str, cfg: QuantizationConfig) -> bool:
+def should_quantize(fqn: str, cfg: "QuantizationConfig") -> bool:
 
     def matches(patterns: list[str]) -> bool:
         leaf = fqn.rsplit(".", 1)[-1]

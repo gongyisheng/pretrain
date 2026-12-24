@@ -7,7 +7,6 @@ from typing import Callable, Iterable
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 from tqdm import tqdm
@@ -28,7 +27,7 @@ from src.metrics.convert import (
 )
 from src.metrics.functional import count_correct
 from src.training.optimizer import build_optimizer, build_scheduler
-from src.training.loss import LOSS_REGISTRY, compute_loss, compute_loss_chunked
+from src.training.loss import LOSS_REGISTRY
 from src.utils.config import TrainConfig
 from src.utils.tracking_utils import WandbLogger
 from src.utils.masking_utils import (
@@ -331,23 +330,23 @@ class Trainer:
                     attn_masks = self._build_attention_masks(
                         position_ids, self.config.training.intra_doc_masking
                     )
-                    logits, aux_loss = self.model(
-                        input_ids, position_ids=position_ids, attn_masks=attn_masks
+                    output = self.model(
+                        input_ids,
+                        position_ids,
+                        attn_masks,
+                        return_logits=False,
+                        return_loss=True,
+                        labels=labels,
+                        label_smoothing=training_cfg.label_smoothing,
                     )
-                    ce_loss = compute_loss(
-                        logits,
-                        labels,
-                        self.config.training.loss_fn,
-                        label_smoothing=self.config.training.label_smoothing,
-                    )
-                    loss = ce_loss
-                    if aux_loss is not None:
-                        loss = loss + aux_loss
+                    loss = output.loss
+                    if output.aux_loss is not None:
+                        loss = loss + output.aux_loss
                     loss = loss / training_cfg.gradient_accumulation_steps
 
                 self.scaler.scale(loss).backward()
                 accum_loss_tensor += (
-                    ce_loss.detach() / training_cfg.gradient_accumulation_steps
+                    output.loss.detach() / training_cfg.gradient_accumulation_steps
                 )
 
                 # Swap to prefetched batch
@@ -386,7 +385,7 @@ class Trainer:
                 model=self.model,
                 optimizer=self.optimizer,
                 scaler=self.scaler,
-                aux_loss=aux_loss,
+                aux_loss=output.aux_loss,
             )
             self.model.post_step()
 
@@ -454,11 +453,8 @@ class Trainer:
                 regular_mask = attn_mask
         return [sink_mask if attn_sink else regular_mask for attn_sink in layer_sinks]
 
-    def _forward_batch(self, batch, model=None):
-        """Move a (input_ids, position_ids, labels) batch to device, build the
-        attention mask, and run a forward pass under autocast. Returns
-        (logits, labels, aux_loss). Loss is left to the caller — wrap it in
-        the same autocast context to match training-time numerics."""
+    def _forward_batch(self, batch, return_logits, return_loss):
+        """Evaluate a batch without training-time label smoothing."""
         input_ids = batch[0].to(self.device)
         position_ids = batch[1].to(self.device)
         labels = batch[2].to(self.device)
@@ -468,10 +464,15 @@ class Trainer:
             attn_masks = self._build_attention_masks(
                 position_ids, self.config.training.intra_doc_masking
             )
-            logits, aux_loss = (model if model is not None else self.model)(
-                input_ids, position_ids=position_ids, attn_masks=attn_masks
+            output = self.model(
+                input_ids,
+                position_ids,
+                attn_masks,
+                return_logits=return_logits,
+                return_loss=return_loss,
+                labels=labels if return_loss else None,
             )
-        return logits, labels, aux_loss
+        return output, labels
 
     @torch.no_grad()
     def _evaluate(self):
@@ -482,19 +483,17 @@ class Trainer:
                 and i >= self.config.training.eval_steps
             ):
                 break
-            logits, labels, aux_loss = self._forward_batch(batch)
-            with torch.amp.autocast(
-                self.device, dtype=self.amp_dtype, enabled=self.use_amp
-            ):
-                loss = compute_loss_chunked(
-                    logits, labels, self.config.training.loss_fn
-                )
+            output, labels = self._forward_batch(
+                batch, return_logits=self.config.task == "sft", return_loss=True
+            )
             self.metrics.on_eval_step(
-                loss=loss.item(),
-                logits=logits,
+                loss=output.loss.item(),
+                logits=output.logits,
                 labels=labels,
                 model=self.model,
-                aux_loss=aux_loss.item() if aux_loss is not None else None,
+                aux_loss=output.aux_loss.item()
+                if output.aux_loss is not None
+                else None,
                 tokenizer=self.tokenizer,
                 eot_token_id=self.eot_token_id,
             )
@@ -512,9 +511,6 @@ class Trainer:
             step=self.step, model=self.model, train_avg_acc=train_avg_acc
         )
 
-        if self.config.task == "pretrain" and self.config.training.eval_generate:
-            self._generate_sample()
-
     @torch.no_grad()
     def _evaluate_train_acc(self) -> float:
         """Run a single pass over the train loader and return overall accuracy.
@@ -526,43 +522,15 @@ class Trainer:
         correct = 0
         total = 0
         for batch in self.train_loader:
-            logits, labels, _ = self._forward_batch(batch)
+            output, labels = self._forward_batch(
+                batch, return_logits=True, return_loss=False
+            )
             _correct, _total = count_correct(
-                logits, labels, exclude_id=self.eot_token_id
+                output.logits, labels, exclude_id=self.eot_token_id
             )
             correct += _correct
             total += _total
         return correct / total if total > 0 else 0.0
-
-    @torch.no_grad()
-    def _generate_sample(self, max_new_tokens: int = 50):
-        """Generate a short text sample for qualitative monitoring.
-
-        Caller is responsible for setting the model to eval mode.
-        """
-        if self.tokenizer is None:
-            return
-        B, S = 1, max_new_tokens + 1
-        idx = torch.zeros((B, S), dtype=torch.long, device=self.device)
-        idx[0, 0] = self.eot_token_id
-        # Own generator: sampling must not advance the global RNG stream that
-        # feeds training, and a fixed seed makes samples comparable across evals.
-        gen = torch.Generator(device=self.device)
-        gen.manual_seed(self.config.seed)
-        pos_ids = torch.arange(S, device=self.device).unsqueeze(0)
-        attn_masks = self._build_attention_masks(pos_ids, False)
-        for pos in range(S - 1):
-            with torch.amp.autocast(
-                self.device, dtype=self.amp_dtype, enabled=self.use_amp
-            ):
-                logits, _ = self.eager_model(
-                    idx, position_ids=pos_ids, attn_masks=attn_masks
-                )
-            probs = F.softmax(logits[:, pos, :], dim=-1)
-            idx[0, pos + 1] = torch.multinomial(probs, num_samples=1, generator=gen)
-        token_ids = idx[0].tolist()
-        generated_text = self.tokenizer.decode(token_ids)
-        self.logger.log_text("val-sample/generations", generated_text, step=self.step)
 
     def _save_checkpoint(self):
         name = f"step_{self.step}.pt"

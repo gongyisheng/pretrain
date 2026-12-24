@@ -31,14 +31,14 @@ class ActivationStats(torch.nn.Module):
         self.energy.add_(values.pow(2).sum(dtype=torch.float32))
         self.count.add_(values.numel())
 
+    def hook(self, module, inputs, output=None) -> None:
+        """Record the linear input or the preceding module's output."""
+        if _RECORDING[0]:
+            self.record(inputs[0] if output is None else output)
+
     def reset(self) -> None:
         self.energy.zero_()
         self.count.zero_()
-
-
-def linear_input_hook(module, args):
-    if _RECORDING[0]:
-        module.act_stats.record(args[0])
 
 
 def set_activation_monitoring_status(enabled: bool) -> None:

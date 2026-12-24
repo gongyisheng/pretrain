@@ -211,6 +211,7 @@ def test_apply_quantization_layer_idx(layer_idx, selected_layers, mlp_cls, scope
             mlp=[{"mlp_cls": mlp_cls, "mlp_kwargs": mlp_kwargs}],
             tie_word_embeddings=False,
         ),
+        training=TrainingConfig(fused_linear_cross_entropy=False),
         quantization=QuantizationConfig(**quantization),
     )
     model = build_model(config)

@@ -138,7 +138,7 @@ def test_transformer_lm_initialization_forward():
     assert model.token_emb.weight is model.lm_head.weight
     inputs = torch.randint(0, config.model.vocab_size, (2, 8))
     positions = torch.arange(8).expand(2, 8)
-    logits, _ = model(inputs, positions, [None] * config.model.n_layers)
+    logits = model(inputs, positions, [None] * config.model.n_layers).logits
     assert torch.isfinite(logits).all()
     logits.square().mean().backward()
     assert all(
@@ -278,11 +278,10 @@ def test_gpt2_style_forward_shape_and_no_aux(impl, device):
     x = torch.randint(0, 256, (2, 16))
     pos = _pos(2, 16)
     attn_mask, _ = make_attn_mask("causal", impl, pos, torch.float32)
-    logits, aux = model(
-        x, position_ids=pos, attn_masks=[attn_mask] * model.config.n_layers
-    )
-    assert logits.shape == (2, 16, model.padded_vocab_size)
-    assert aux is None
+    output = model(x, position_ids=pos, attn_masks=[attn_mask] * model.config.n_layers)
+    assert output.logits.shape == (2, 16, model.padded_vocab_size)
+    assert output.loss is None
+    assert output.aux_loss is None
 
 
 def test_gpt2_style_weight_tying():
@@ -297,11 +296,10 @@ def test_qwen3_style_forward_no_aux(impl, device):
     x = torch.randint(0, 256, (2, 8))
     pos = _pos(2, 8)
     attn_mask, _ = make_attn_mask("causal", impl, pos, torch.float32)
-    logits, aux = model(
-        x, position_ids=pos, attn_masks=[attn_mask] * model.config.n_layers
-    )
-    assert logits.shape == (2, 8, model.padded_vocab_size)
-    assert aux is None
+    output = model(x, position_ids=pos, attn_masks=[attn_mask] * model.config.n_layers)
+    assert output.logits.shape == (2, 8, model.padded_vocab_size)
+    assert output.loss is None
+    assert output.aux_loss is None
 
 
 @pytest.mark.parametrize("impl", ATTN_IMPLEMENTATION)
@@ -311,13 +309,12 @@ def test_moe_forward_returns_aux(impl, device):
     x = torch.randint(0, 256, (2, 8))
     pos = _pos(2, 8)
     attn_mask, _ = make_attn_mask("causal", impl, pos, torch.float32)
-    logits, aux = model(
-        x, position_ids=pos, attn_masks=[attn_mask] * model.config.n_layers
-    )
-    assert logits.shape == (2, 8, model.padded_vocab_size)
-    assert aux is not None
-    assert aux.ndim == 0
-    assert aux.item() >= 0.0
+    output = model(x, position_ids=pos, attn_masks=[attn_mask] * model.config.n_layers)
+    assert output.logits.shape == (2, 8, model.padded_vocab_size)
+    assert output.loss is None
+    assert output.aux_loss is not None
+    assert output.aux_loss.ndim == 0
+    assert output.aux_loss.item() >= 0.0
 
 
 def test_forward_meta_follows_training_mode():
@@ -387,11 +384,11 @@ def test_transformer_lm_forward_intra_doc(
         for attn_sink in (first_attn_sink, second_attn_sink)
     ]
 
-    base, _ = model(x, position_ids=position_ids, attn_masks=attn_masks)
+    base = model(x, position_ids=position_ids, attn_masks=attn_masks).logits
 
     x2 = x.clone()
     x2[0, :3] = torch.randint(1, 256, (3,))
-    modified, _ = model(x2, position_ids=position_ids, attn_masks=attn_masks)
+    modified = model(x2, position_ids=position_ids, attn_masks=attn_masks).logits
 
     assert torch.equal(base[0, 4:], modified[0, 4:])
     assert not torch.equal(base[0, :3], modified[0, :3])
@@ -480,9 +477,9 @@ def test_transformer_matches_hf_qwen3_with_copied_weights():
     input_ids = torch.randint(0, vocab_size, (B, S))
     position_ids = torch.arange(S).unsqueeze(0).expand(B, -1)
 
-    our_logits, _ = ours(
+    our_logits = ours(
         input_ids, position_ids=position_ids, attn_masks=[None] * n_layers
-    )
+    ).logits
     hf_logits = hf(input_ids=input_ids, position_ids=position_ids).logits
 
     assert our_logits.shape == hf_logits.shape
@@ -604,7 +601,7 @@ def test_mixed_attn_builds_and_counts():
     )
     x = torch.randint(0, 256, (2, 8))
     positions = torch.arange(8).unsqueeze(0).expand(2, 8)
-    logits, _ = model(x, position_ids=positions, attn_masks=[None] * cfg.n_layers)
+    logits = model(x, position_ids=positions, attn_masks=[None] * cfg.n_layers).logits
     assert logits.shape == (2, 8, 256)
     logits.square().mean().backward()
     for block in model.blocks:
@@ -633,3 +630,86 @@ def test_mixed_attn_rope_headdim_mismatch_raises():
             mlp=[{"mlp_cls": "dense", "mlp_kwargs": {"intermediate_size": 128}}],
             pos_emb_cls="rope",
         )
+
+
+def _qwen3_loss_case(tied, fused_linear_cross_entropy):
+    torch.manual_seed(13)
+    config = _qwen3_cfg("sdpa")
+    config.model.tie_word_embeddings = tied
+    config.model.lm_head_bias = True
+    config.training.fused_linear_cross_entropy = fused_linear_cross_entropy
+    model = build_model(config)
+    tokens = torch.randint(0, config.model.vocab_size, (2, 8))
+    labels = tokens.roll(-1, dims=1)
+    labels[:, -1] = -100
+    inputs = (tokens, _pos(2, 8), [None] * config.model.n_layers)
+    return model, inputs, labels
+
+
+@pytest.mark.parametrize("fused_linear_cross_entropy", [True, False])
+def test_transformer_lm_forward_outputs(fused_linear_cross_entropy):
+    model, inputs, labels = _qwen3_loss_case(
+        tied=True, fused_linear_cross_entropy=fused_linear_cross_entropy
+    )
+    head_shapes = []
+    model.lm_head.register_forward_hook(
+        lambda module, inputs, output: head_shapes.append(output.shape)
+    )
+    default = model(*inputs, labels=labels)
+    assert default.logits.shape == (2, 8, model.padded_vocab_size)
+    assert default.loss is None
+    assert default.aux_loss is None
+
+    both = model(*inputs, return_loss=True, labels=labels)
+    assert torch.equal(both.logits, default.logits)
+    assert both.loss.ndim == 0
+    assert head_shapes == [default.logits.shape] * 2
+
+    head_shapes.clear()
+    loss_only = model(*inputs, return_logits=False, return_loss=True, labels=labels)
+    assert loss_only.logits is None
+    assert loss_only.loss.ndim == 0
+    assert loss_only.aux_loss is None
+    assert head_shapes == ([] if fused_linear_cross_entropy else [default.logits.shape])
+
+
+@pytest.mark.parametrize("tied", [True, False])
+@pytest.mark.parametrize("fused_linear_cross_entropy", [True, False])
+def test_transformer_lm_forward_precision(tied, fused_linear_cross_entropy):
+    model, inputs, labels = _qwen3_loss_case(tied, fused_linear_cross_entropy)
+    both = model(*inputs, return_loss=True, labels=labels, label_smoothing=0.1)
+    loss_only = model(
+        *inputs,
+        return_logits=False,
+        return_loss=True,
+        labels=labels,
+        label_smoothing=0.1,
+    )
+    reference = torch.nn.functional.cross_entropy(
+        both.logits.flatten(0, 1), labels.flatten(), label_smoothing=0.1
+    )
+    torch.testing.assert_close(both.loss, reference, rtol=0, atol=2.2e-6)
+    torch.testing.assert_close(loss_only.loss, reference, rtol=0, atol=2.2e-6)
+    if not fused_linear_cross_entropy:
+        assert torch.equal(loss_only.loss, both.loss)
+
+    expected = torch.autograd.grad(reference, model.parameters())
+    actual = torch.autograd.grad(loss_only.loss, model.parameters())
+    torch.testing.assert_close(actual, expected, rtol=0, atol=6.3e-7)
+
+
+def test_transformer_lm_forward_outputs_raise_error():
+    config = _qwen3_cfg("sdpa")
+    model = build_model(config)
+    tokens = torch.zeros((1, 8), dtype=torch.long)
+    positions = torch.arange(8)[None]
+    masks = [None] * config.model.n_layers
+    for return_logits, return_loss in [(False, False), (False, True), (True, True)]:
+        with pytest.raises(ValueError):
+            model(
+                tokens,
+                positions,
+                masks,
+                return_logits=return_logits,
+                return_loss=return_loss,
+            )

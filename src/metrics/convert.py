@@ -1,7 +1,8 @@
 import torch
 
-from src.metrics.activation import ActivationStats, linear_input_hook
+from src.metrics.activation import ActivationStats
 from src.metrics.quant import QuantizationStats
+from src.model.transformer import TransformerLM
 from src.quant.constants import GEMM_OPS_BY_TENSOR
 from src.quant.linear import QuantizedLinear
 from src.quant.moe import QuantizedSparseMoEBlock
@@ -11,11 +12,16 @@ from src.quant.utils import is_quantized
 def apply_activation_monitoring(model) -> None:
     """Attach activation stats and hooks to every Linear; call before compile."""
     # list() avoids mutation while modules() traverses the tree.
-    for module in list(getattr(model, "_orig_mod", model).modules()):
+    model = getattr(model, "_orig_mod", model)
+    for module in list(model.modules()):
         if isinstance(module, torch.nn.Linear):
             # Match the weight device; default-device allocation may be elsewhere.
             module.add_module("act_stats", ActivationStats(module.weight.device))
-            module.register_forward_pre_hook(linear_input_hook)
+            if isinstance(model, TransformerLM) and module is model.lm_head:
+                # Fused CE reads the final norm output without calling the head.
+                model.ln_f.register_forward_hook(module.act_stats.hook)
+            else:
+                module.register_forward_pre_hook(module.act_stats.hook)
 
 
 def _operand_stats(prefix, cfg, device):

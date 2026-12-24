@@ -79,6 +79,8 @@ LOSS_REGISTRY = {
     "mse_fp64": _mse_loss_fp64,
 }
 
+CHUNK_THRESHOLD = 8192
+
 
 def compute_loss(
     logits: torch.Tensor,
@@ -99,6 +101,8 @@ def compute_loss(
     Returns:
         Scalar loss tensor. NaN if every position is ignored.
     """
+    if not torch.is_grad_enabled() and labels.numel() > CHUNK_THRESHOLD:
+        return compute_loss_chunked(logits, labels, loss_fn, label_smoothing)
     if loss_fn not in LOSS_REGISTRY:
         raise ValueError(
             f"unknown loss_fn {loss_fn!r}; expected one of {sorted(LOSS_REGISTRY)}"
@@ -116,7 +120,7 @@ def compute_loss_chunked(
     labels: torch.Tensor,
     loss_fn: str = "cross_entropy",
     label_smoothing: float = 0.0,
-    chunk_size: int = 8192,
+    chunk_size: int = CHUNK_THRESHOLD,
 ) -> torch.Tensor:
     """
     Memory-efficient, no-grad equivalent of ``compute_loss`` for eval.

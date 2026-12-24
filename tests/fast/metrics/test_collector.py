@@ -468,10 +468,8 @@ def test_weight_norms_absent_when_disabled():
 def test_eval_pretrain_loss_and_perplexity():
     tracker, _ = _tracker(_cfg(task="pretrain"))
     tracker.eval_begin()
-    logits = torch.randn(2, 5, 256)
-    labels = torch.randint(0, 256, (2, 5))
-    tracker.on_eval_step(loss=1.5, logits=logits, labels=labels)
-    tracker.on_eval_step(loss=2.5, logits=logits, labels=labels)
+    tracker.on_eval_step(loss=1.5)
+    tracker.on_eval_step(loss=2.5, logits=None, labels=None)
     d = tracker.log_eval(step=10)
     assert d["val/loss"] == pytest.approx(2.0)  # mean of 1.5, 2.5
     assert d["val/perplexity"] == pytest.approx(math.exp(2.0))
@@ -488,11 +486,25 @@ def test_eval_pretrain_bpb_with_fake_tokenizer():
 
     tracker.eval_begin()
     labels = torch.tensor([[1, 2, 3, -100]])  # 3 loss-contributing tokens
-    logits = torch.randn(1, 4, 256)
-    tracker.on_eval_step(loss=2.0, logits=logits, labels=labels, tokenizer=FakeTok())
+    tracker.on_eval_step(loss=2.0, labels=labels, tokenizer=FakeTok())
     d = tracker.log_eval(step=1)
     # 3 tokens / 3 bytes -> tokens_per_byte = 1.0 ; bpb = loss * 1 / ln2
     assert d["val/bpb"] == pytest.approx(2.0 / math.log(2))
+
+
+def test_metrics_collector_on_eval_step_raise_error():
+    for task, logits, labels, tokenizer in [
+        ("sft", None, torch.zeros(1, 2, dtype=torch.long), None),
+        ("sft", torch.zeros(1, 2, 4), None, None),
+        ("sft", None, None, None),
+        ("pretrain", None, None, object()),
+    ]:
+        tracker, _ = _tracker(_cfg(task=task))
+        tracker.eval_begin()
+        with pytest.raises(ValueError):
+            tracker.on_eval_step(
+                loss=1.0, logits=logits, labels=labels, tokenizer=tokenizer
+            )
 
 
 def test_eval_sft_accuracy_excludes_eot():
