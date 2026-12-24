@@ -9,12 +9,14 @@ Sharing second moments may reduce optimizer memory while matching AdamW's valida
 | Config | Matrix optimizer | Fallback optimizer | Peak LR | Approx. parameters |
 |---|---|---|---:|---:|
 | `qwen3_51m_adamw` | AdamW | AdamW | `1e-2` | 50.93M |
-| `qwen3_51m_adamw_mini_lr2e-3` | AdamW-mini | AdamW-mini | `2e-3` | 50.93M |
-| `qwen3_51m_adamw_mini_lr5e-3` | AdamW-mini | AdamW-mini | `5e-3` | 50.93M |
-| `qwen3_51m_adamw_mini_lr1e-2` | AdamW-mini | AdamW-mini | `1e-2` | 50.93M |
-| `qwen3_51m_adamw_mini_lr2e-2` | AdamW-mini | AdamW-mini | `2e-2` | 50.93M |
+| `qwen3_51m_adamw_mini_lr2e-3_matrix_only` | AdamW-mini | AdamW | `2e-3` | 50.93M |
+| `qwen3_51m_adamw_mini_lr5e-3_matrix_only` | AdamW-mini | AdamW | `5e-3` | 50.93M |
 | `qwen3_51m_adamw_mini_lr1e-2_matrix_only` | AdamW-mini | AdamW | `1e-2` | 50.93M |
+| `qwen3_51m_adamw_mini_lr2e-2_matrix_only` | AdamW-mini | AdamW | `2e-2` | 50.93M |
 | `qwen3_51m_adamw_mini_lr1e-2_fallback_only` | AdamW | AdamW-mini | `1e-2` | 50.93M |
+| `qwen3_51m_adamw_mini_lr1e-2_both` | AdamW-mini | AdamW-mini | `1e-2` | 50.93M |
+
+The sweep uses AdamW-mini on matrices and AdamW on fallback parameters. Both groups share the learning rate schedule in each run. The four-way comparison reuses the `1e-2` matrix-only run alongside the baseline, `fallback_only`, and `both`.
 
 The matrix group contains hidden attention and MLP weights. The fallback group includes the tied embedding and output head, normalization weights, and attention sinks. Both groups use weight decay `0.05` on eligible parameters.
 
@@ -38,19 +40,19 @@ The launcher follows the table order and forwards CLI overrides to all seven run
 
 ## Results
 
-Moment storage counts `exp_avg` and `exp_avg_sq` after one CPU step with synthetic gradients on all model parameters. Using mini optimizers for both groups reduced this storage by 49.9%. Full training results are pending.
+Moment storage counts `exp_avg` and `exp_avg_sq` after one CPU step with synthetic gradients on all model parameters. Compared with AdamW, AdamW-mini reduced moment storage by 24.7% on matrices alone and 49.9% on both groups. Full training results are pending.
 
 | Config | Moment storage (MiB) | Final validation loss | Final validation BPB |
 |---|---:|---:|---:|
 | `qwen3_51m_adamw` | 388.6 | — | — |
-| `qwen3_51m_adamw_mini_lr2e-3` | 194.6 | — | — |
-| `qwen3_51m_adamw_mini_lr5e-3` | 194.6 | — | — |
-| `qwen3_51m_adamw_mini_lr1e-2` | 194.6 | — | — |
-| `qwen3_51m_adamw_mini_lr2e-2` | 194.6 | — | — |
+| `qwen3_51m_adamw_mini_lr2e-3_matrix_only` | 292.7 | — | — |
+| `qwen3_51m_adamw_mini_lr5e-3_matrix_only` | 292.7 | — | — |
 | `qwen3_51m_adamw_mini_lr1e-2_matrix_only` | 292.7 | — | — |
+| `qwen3_51m_adamw_mini_lr2e-2_matrix_only` | 292.7 | — | — |
 | `qwen3_51m_adamw_mini_lr1e-2_fallback_only` | 290.5 | — | — |
+| `qwen3_51m_adamw_mini_lr1e-2_both` | 194.6 | — | — |
 
 ## Notes
 
 - Compare `val/loss`, `val/bpb`, and `perf/gpu_mem_allocated_gb` at equal steps across the four `1e-2` runs.
-- Use the four runs with mini optimizers in both groups to select the peak learning rate.
+- Use the four `matrix_only` runs to select the peak learning rate.
