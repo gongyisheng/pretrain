@@ -32,6 +32,7 @@ training:
   gradient_accumulation_steps: 1
   max_steps: 500000
   mixed_precision: 'no'
+  fused_linear_cross_entropy: false
   grad_clip: 1.0
   checkpoint_dir: checkpoints/grokking/qwen3_1m_sub_wd0.1/
   checkpoint_every: 10000
