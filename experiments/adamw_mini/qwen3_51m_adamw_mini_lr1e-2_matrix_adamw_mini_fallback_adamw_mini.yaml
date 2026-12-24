@@ -42,14 +42,14 @@ training:
   mixed_precision: bf16
   enable_torch_compile: true
   grad_clip: 1.0
-  checkpoint_dir: checkpoints/adamw_mini/qwen3_51m_adamw_mini_lr2e-3_matrix_only/
+  checkpoint_dir: checkpoints/adamw_mini/qwen3_51m_adamw_mini_lr1e-2_matrix_adamw_mini_fallback_adamw_mini/
   checkpoint_every: 5000
   eval_every: 100
   eval_steps: 100
 
 optimizer:
   optimizer_cls: composite
-  lr: 2e-3
+  lr: 1e-2
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
     warmup_steps: 1500
@@ -67,7 +67,7 @@ optimizer:
         qk_per_head: true
         v_per_head: false
     fallback:
-      optimizer_cls: adamw
+      optimizer_cls: adamw-mini
       optimizer_kwargs:
         weight_decay: 0.05
         betas:
@@ -77,5 +77,5 @@ optimizer:
 
 logging:
   wandb_project: pretrain-adamw-mini
-  wandb_run_name: qwen3-51m-adamw-mini-lr2e-3-matrix-only
+  wandb_run_name: qwen3-51m-adamw-mini-lr1e-2-matrix-adamw-mini-fallback-adamw-mini
   log_every: 10
