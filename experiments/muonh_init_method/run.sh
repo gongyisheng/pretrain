@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 configs=()
 for method in fixed lecun xavier kaiming; do
     if [[ "$method" == fixed ]]; then
-        init_stds=(0.001 0.002 0.005 0.01 0.02 0.05)
+        init_stds=(0.001 0.002 0.005 0.01 0.02 0.05 0.1 0.2 0.5)
     else
         init_stds=(0.02)
     fi
