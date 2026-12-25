@@ -67,7 +67,7 @@ optimizer:
         qk_per_head: true
         v_per_head: false
     fallback:
-      optimizer_cls: adamw-mini
+      optimizer_cls: adamw
       optimizer_kwargs:
         weight_decay: 0.05
         betas:
