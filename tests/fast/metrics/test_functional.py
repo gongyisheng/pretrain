@@ -250,7 +250,7 @@ def test_compute_rotation_angle_precision():
 
 
 @pytest.mark.parametrize("nesterov", [False, True])
-def test_compute_eps_bound_ratios_precision(nesterov):
+def test_compute_eps_bound_ratio_precision(nesterov):
     experts = torch.nn.Parameter(torch.ones(6, 1, 1))
     bias = torch.nn.Parameter(torch.ones(4))
     inactive = torch.nn.Parameter(torch.ones(2))
@@ -262,7 +262,7 @@ def test_compute_eps_bound_ratios_precision(nesterov):
         matrix_kwargs={"momentum": 0.5, "nesterov": nesterov, "muon_eps": 0.75},
         fallback_kwargs={"betas": (0.0, 0.75), "adam_eps": 0.5, "amsgrad": True},
     )
-    assert metric_utils.compute_eps_bound_ratios(optimizer) == {}
+    assert metric_utils.compute_eps_bound_ratio(optimizer) == {}
     experts.grad = torch.tensor([0.0, 0.5, 1.0, 1.25, 1.75, 0.999]).view_as(experts)
     bias.grad = torch.tensor([0.0, 0.25, 0.5, 0.6875])
     inactive.grad = torch.zeros_like(inactive)
@@ -270,7 +270,7 @@ def test_compute_eps_bound_ratios_precision(nesterov):
 
     # Nesterov scales by 0.75, rounding the last input to the BF16 threshold.
     muon_ratio = 1 / 5 if nesterov else 4 / 5
-    assert metric_utils.compute_eps_bound_ratios(optimizer) == {
+    assert metric_utils.compute_eps_bound_ratio(optimizer) == {
         "adam_eps_bound_ratio": 1 / 3,
         "adam_eps_bound_ratio/bias": 1 / 3,
         "muon_eps_bound_ratio": muon_ratio,
@@ -280,7 +280,7 @@ def test_compute_eps_bound_ratios_precision(nesterov):
     bias.grad.zero_()
     optimizer.step()
     # Only AMSGrad's maximum keeps the last element above epsilon.
-    assert metric_utils.compute_eps_bound_ratios(optimizer) == {
+    assert metric_utils.compute_eps_bound_ratio(optimizer) == {
         "adam_eps_bound_ratio": 2 / 3,
         "adam_eps_bound_ratio/bias": 2 / 3,
     }
@@ -463,7 +463,7 @@ def test_compute_effective_lr_muon_per_head(matrix_cls, qk_per_head, v_per_head)
     assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(
         {"eff_lr/kv": rate, "eff_lr_muon": rate}
     )
-    ratios = metric_utils.compute_eps_bound_ratios(optimizer)
+    ratios = metric_utils.compute_eps_bound_ratio(optimizer)
     expected = 1 / 3 if qk_per_head else 0
     assert (
         ratios["muon_eps_bound_ratio"] == ratios["muon_eps_bound_ratio/kv"] == expected
@@ -489,22 +489,22 @@ def test_compute_effective_lr_adam_head_layout(matrix_cls):
         fallback_kwargs=options,
     )
     weight.grad = torch.tensor([1.0, 1.0, 3.0, 0.5, 0.5, 7.0]).view_as(weight)
-    norm.grad = torch.tensor([0.0, 0.0, 0.0, 1.5])
+    norm.grad = torch.tensor([0.0, 0.5, 1.0, 3.0])
     optimizer.step()
     weight_squared_rate = 2 / 4 + 1 / 16 + 2 / 2.25 + 1 / 64
-    norm_rate = 1 / 1.75
+    norm_squared_rate = 1 + 1 / 2.25 + 1 / 4 + 1 / 16
     assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(
         {
             "eff_lr/kv": math.sqrt(weight_squared_rate / 6),
-            "eff_lr/norm.weight": norm_rate,
-            "eff_lr_adam": math.sqrt((weight_squared_rate + 4 * norm_rate**2) / 10),
+            "eff_lr/norm.weight": math.sqrt(norm_squared_rate / 4),
+            "eff_lr_adam": math.sqrt((weight_squared_rate + norm_squared_rate) / 10),
         }
     )
     weight_hits, weight_eligible = (2, 6) if matrix_cls == "adamw" else (1, 4)
-    assert metric_utils.compute_eps_bound_ratios(optimizer) == {
-        "adam_eps_bound_ratio": (weight_hits + 1) / (weight_eligible + 1),
+    assert metric_utils.compute_eps_bound_ratio(optimizer) == {
+        "adam_eps_bound_ratio": (weight_hits + 1) / (weight_eligible + 3),
         "adam_eps_bound_ratio/kv": weight_hits / weight_eligible,
-        "adam_eps_bound_ratio/norm.weight": 1.0,
+        "adam_eps_bound_ratio/norm.weight": 1 / 3,
     }
 
 

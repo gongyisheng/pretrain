@@ -9,7 +9,9 @@ Single-GPU LLM pretraining in PyTorch, configured with YAML and logged to W&B. S
 ## Development
 
 - Code will be read and reviewed by humans, so prioritize readability with clear names and straightforward logic.
+- When a long attribute name forces a function call to wrap, store the result in a descriptive local variable and assign it to the attribute on the next line.
 - Prefer one-line docstrings. Add detail only when needed to explain behavior.
+- Skip backward compatibility code, including migrations for older checkpoints, unless explicitly requested.
 - Update `README.md` only when explicitly requested by the user.
 - Run relevant tests before and after layer/model changes. Benchmark performance-sensitive changes with `benchmarks/bench_train.py` before and after.
 - Before GPU tests, training, or benchmarks, run `nvidia-smi` and pin a free device with `CUDA_VISIBLE_DEVICES=<idx>`. Do not assume GPU count or VRAM; training uses one device.

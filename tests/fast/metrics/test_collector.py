@@ -246,7 +246,7 @@ def test_step_norms_absent_when_disabled():
 
 
 @pytest.mark.parametrize("matrix_cls", ["adamh", "muonh"])
-def test_metrics_collector_log_train_eps_bound_ratios(matrix_cls):
+def test_metrics_collector_log_train_eps_bound_ratio(matrix_cls):
     tracker, cfg = _tracker(
         _cfg(
             log_every=2,

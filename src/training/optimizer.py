@@ -336,7 +336,7 @@ def broadcast_adam_mini_rows(values: torch.Tensor, layout: HeadLayout):
 
 
 class AdamWMiniOptimizer(AdamWOptimizer):
-    """Adam-mini (arXiv:2406.16793) shares second moments except for biases."""
+    """Adam-mini (arXiv:2406.16793) shares second moments only for matrices."""
 
     family = "adam-mini"
 
@@ -383,10 +383,8 @@ class AdamWMiniOptimizer(AdamWOptimizer):
                     # Reduce before squaring to avoid a full-size temporary.
                     squares = torch.linalg.vector_norm(grad, dim=-1, keepdim=True)
                     squares.square_().div_(grad.size(-1))
-                elif "bias" in name:
-                    squares = grad.square()
                 else:
-                    squares = grad.square().mean()
+                    squares = grad.square()
                 if layout:
                     parts = split_heads(squares, layout)
                     squares = torch.cat(

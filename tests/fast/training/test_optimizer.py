@@ -38,7 +38,8 @@ ADAM_MINI_PARAM_CASES = [
     ("moe.expert_down", (2, 2, 2), "row"),
     ("norm.bias", (8,), "element"),
     ("moe.expert_up_bias", (2, 4), "element"),
-    ("norm.weight", (8,), "tensor"),
+    ("norm.weight", (8,), "element"),
+    ("attn.sinks", (8,), "element"),
     ("custom.matrix", (4, 2), "row"),
     ("custom.weight", (2, 2, 2), "row"),
 ]
@@ -355,9 +356,7 @@ def test_adam_mini_step_precision(optimizer_cls, param_case):
     second_grad = torch.tensor([0.0, 1.0, 1.0, -2.0, 0.0, 0.0, -1.0, -2.0]).reshape(
         shape
     )
-    if second_moment == "tensor":
-        first_squares, second_squares = torch.tensor(17 / 8), torch.tensor(11 / 8)
-    elif second_moment == "element":
+    if second_moment == "element":
         first_squares, second_squares = first_grad.square(), second_grad.square()
     else:
         reduced_shape = (*shape[:-1], 1)
@@ -406,7 +405,9 @@ def test_adam_mini_step_precision(optimizer_cls, param_case):
 def test_build_optimizer_adam_mini_precision(matrix_cls):
     model = torch.nn.ModuleDict(
         {
-            "mha": MultiHeadAttention(8, n_heads=2, bias=True, attn_sink=True),
+            "mha": MultiHeadAttention(
+                8, n_heads=2, bias=True, attn_sink=True, qk_norm=True
+            ),
             "gqa": GroupedQueryAttention(
                 8, n_heads=4, n_kv_heads=2, attn_gate="headwise"
             ),
@@ -428,6 +429,7 @@ def test_build_optimizer_adam_mini_precision(matrix_cls):
         }
     )
     model.register_parameter("other", torch.nn.Parameter(torch.ones(2, 3)))
+    model.register_parameter("scalar", torch.nn.Parameter(torch.ones(())))
     cfg = TrainConfig(
         optimizer=OptimizerConfig(
             lr=0.1,
@@ -443,7 +445,7 @@ def test_build_optimizer_adam_mini_precision(matrix_cls):
         group["lr"] = group["max_lr"] / 2
     for name, param in model.named_parameters():
         param.detach().fill_(1)
-        if param.ndim == 1 or name.endswith("bias") or name == "other":
+        if param.ndim < 2 or name.endswith("bias") or name == "other":
             grad = torch.arange(1.0, param.numel() + 1).reshape_as(param)
         else:
             rows = torch.arange(1.0, param.numel() // param.size(-1) + 1)
@@ -460,7 +462,7 @@ def test_build_optimizer_adam_mini_precision(matrix_cls):
     }
     for name, param in model.named_parameters():
         grad = param.grad
-        no_decay = param.ndim == 1 or name.endswith("bias")
+        no_decay = param.ndim < 2 or name.endswith("bias")
         if name in head_widths:
             width = head_widths[name]
             squares = grad.reshape(-1, width, grad.size(1)).square().mean((1, 2))
@@ -468,10 +470,8 @@ def test_build_optimizer_adam_mini_precision(matrix_cls):
         elif name == "mla.kv_b_proj.weight":
             squares = torch.tensor([2.5, 9.0, 16.0, 25.0, 42.5, 64.0, 81.0, 100.0])
             rows = squares[[0, 0, 1, 2, 3, 4, 4, 5, 6, 7]].unsqueeze(1)
-        elif name.endswith("bias"):
+        elif no_decay:
             squares = rows = grad.square()
-        elif param.ndim == 1:
-            squares = rows = grad.square().mean()
         else:
             squares = rows = grad.square().mean(-1, keepdim=True)
         state = optimizer.state[param]
