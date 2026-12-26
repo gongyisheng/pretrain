@@ -313,14 +313,14 @@ def test_metrics_collector_log_train_eps_bound_ratios(matrix_cls):
 
 
 @pytest.mark.parametrize("log_effective_lr", [True, False])
-@pytest.mark.parametrize("log_angular_lr", [True, False])
-def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_lr):
+@pytest.mark.parametrize("log_rotation_angle", [True, False])
+def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_rotation_angle):
     tracker, _ = _tracker(
         _cfg(
             log_every=2,
             log_optimizer_eps_bound_ratios=True,
             log_effective_lr=log_effective_lr,
-            log_angular_lr=log_angular_lr,
+            log_rotation_angle=log_rotation_angle,
         )
     )
     weight = torch.nn.Parameter(torch.ones(1, 1))
@@ -366,19 +366,24 @@ def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_angular_
         assert "lr/eff_lr_adam" not in tracker.logger.logs[0][1]
     assert "lr/eff_lr_adam" not in tracker.logger.logs[1][1]
     assert not any(key.startswith("lr/eff_lr/") for key in tracker.logger.logs[1][1])
-    assert ("lr/angular_lr/0" in tracker.logger.logs[0][1]) == log_angular_lr
-    assert not any(key.startswith("lr/angular_lr") for key in tracker.logger.logs[1][1])
+    if log_rotation_angle:
+        assert tracker.logger.logs[0][1]["weight/rotation_angle/0"] == 0.0
+    else:
+        assert "weight/rotation_angle/0" not in tracker.logger.logs[0][1]
+    assert not any(
+        key.startswith("weight/rotation_angle") for key in tracker.logger.logs[1][1]
+    )
 
 
 @pytest.mark.parametrize("step_norms", [True, False])
-@pytest.mark.parametrize("angular_lr", [True, False])
-def test_metrics_collector_log_train_angular_lr(step_norms, angular_lr):
+@pytest.mark.parametrize("rotation_angle", [True, False])
+def test_metrics_collector_log_train_rotation_angle(step_norms, rotation_angle):
     cfg = _cfg(log_every=1, log_optimizer_step_norms=step_norms)
     cfg.optimizer.lr = 3.0
     for role in cfg.optimizer.optimizer_kwargs.values():
         role["optimizer_kwargs"]["weight_decay"] = 0.0
-    if not angular_lr:
-        cfg.logging.log_angular_lr = False
+    assert cfg.logging.log_rotation_angle is True
+    cfg.logging.log_rotation_angle = rotation_angle
     tracker, _ = _tracker(cfg)
     model = torch.nn.Module()
     model.register_parameter("matrix", torch.nn.Parameter(torch.tensor([[3.0, 4.0]])))
@@ -404,17 +409,20 @@ def test_metrics_collector_log_train_angular_lr(step_norms, angular_lr):
     tracker.on_train_step(0, 1.0, 0.0, model, optimizer, scaler)
     metrics = tracker.log_train(step=1, model=model, optimizer=optimizer)
 
-    assert ("optim/param_step_norm" in metrics) == step_norms
+    if step_norms:
+        assert metrics["optim/param_step_norm"] == pytest.approx(3.0)
+    else:
+        assert "optim/param_step_norm" not in metrics
     expected = {
-        "lr/angular_lr/matrix": math.sqrt(0.4),
-        "lr/angular_lr/grad_free": 0.0,
-        "lr/angular_lr/router": 0.0,
-        "lr/angular_lr/ln_matrix": 0.0,
+        "weight/rotation_angle/matrix": math.acos(0.8),
+        "weight/rotation_angle/grad_free": 0.0,
+        "weight/rotation_angle/router": 0.0,
+        "weight/rotation_angle/ln_matrix": 0.0,
     }
-    angular_metrics = {
-        k: v for k, v in metrics.items() if k.startswith("lr/angular_lr")
+    rotation_metrics = {
+        k: v for k, v in metrics.items() if k.startswith("weight/rotation_angle")
     }
-    assert angular_metrics == pytest.approx(expected if angular_lr else {})
+    assert rotation_metrics == pytest.approx(expected if rotation_angle else {})
 
 
 def test_non_finite_loss_not_guarded_here():

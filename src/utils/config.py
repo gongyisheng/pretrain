@@ -728,7 +728,7 @@ class LoggingConfig:
     log_optimizer_eps_bound_ratios: bool = False
     log_quant_metrics: bool = True
     log_effective_lr: bool = True
-    log_angular_lr: bool = True
+    log_rotation_angle: bool = True
 
 
 @dataclass
