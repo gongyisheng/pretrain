@@ -76,7 +76,7 @@ class MetricsCollector:
         self._optimizer_step_norms: dict[str, float] = {}
         self._optimizer_eps_bound_ratios: dict[str, float] = {}
         self._effective_lr: dict[str, float] = {}
-        self._angular_lr: dict[str, float] = {}
+        self._rotation_angle: dict[str, float] = {}
         self._scale_before = 1.0
 
         # MoE
@@ -132,7 +132,7 @@ class MetricsCollector:
         self._optimizer_step_norms.clear()
         self._optimizer_eps_bound_ratios.clear()
         self._effective_lr.clear()
-        self._angular_lr.clear()
+        self._rotation_angle.clear()
         self._moe_expert_load = None
 
     def snapshot_pre_step(
@@ -148,7 +148,9 @@ class MetricsCollector:
             optimizer.matrix.hyperball_norms = (
                 {} if is_log_step and logging.log_optimizer_eps_bound_ratios else None
             )
-        if is_log_step and (logging.log_optimizer_step_norms or logging.log_angular_lr):
+        if is_log_step and (
+            logging.log_optimizer_step_norms or logging.log_rotation_angle
+        ):
             self._param_snapshot = metric_utils.snapshot_params(model)
         else:
             self._param_snapshot = None
@@ -199,7 +201,7 @@ class MetricsCollector:
         self._optimizer_step_norms.clear()
         self._optimizer_eps_bound_ratios.clear()
         self._effective_lr.clear()
-        self._angular_lr.clear()
+        self._rotation_angle.clear()
 
         log_step = not step_skipped and (step + 1) % logging.log_every == 0
         if not log_step:
@@ -214,8 +216,8 @@ class MetricsCollector:
             self._optimizer_eps_bound_ratios = eps_bound_ratios
         if logging.log_effective_lr:
             self._effective_lr = metric_utils.compute_effective_lr(optimizer)
-        if logging.log_angular_lr and snapshot is not None:
-            self._angular_lr = metric_utils.compute_angular_lr(model, snapshot)
+        if logging.log_rotation_angle and snapshot is not None:
+            self._rotation_angle = metric_utils.compute_rotation_angle(model, snapshot)
 
     def log_train(
         self,
@@ -295,9 +297,9 @@ class MetricsCollector:
         if self._effective_lr:
             for name, value in self._effective_lr.items():
                 d[f"lr/{name}"] = value
-        if self._angular_lr:
-            for name, value in self._angular_lr.items():
-                d[f"lr/angular_lr/{name}"] = value
+        if self._rotation_angle:
+            for name, value in self._rotation_angle.items():
+                d[f"weight/rotation_angle/{name}"] = value
 
         # Per-layer gradient norms (grads still live: zero_grad runs next step)
         if self.config.logging.log_grad_norms:
