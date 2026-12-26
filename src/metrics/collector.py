@@ -76,7 +76,7 @@ class MetricsCollector:
         self._optimizer_step_norms: dict[str, float] = {}
         self._optimizer_eps_bound_ratios: dict[str, float] = {}
         self._effective_lr: dict[str, float] = {}
-        self._angular_lr: dict[str, float] = {}
+        self._rotation_angle: dict[str, float] = {}
         self._scale_before = 1.0
 
         # MoE
@@ -132,7 +132,7 @@ class MetricsCollector:
         self._optimizer_step_norms.clear()
         self._optimizer_eps_bound_ratios.clear()
         self._effective_lr.clear()
-        self._angular_lr.clear()
+        self._rotation_angle.clear()
         self._moe_expert_load = None
 
     def snapshot_pre_step(
@@ -146,9 +146,11 @@ class MetricsCollector:
         is_log_step = (step + 1) % logging.log_every == 0
         if isinstance(optimizer.matrix, (AdamHOptimizer, MuonHOptimizer)):
             optimizer.matrix.hyperball_norms = (
-                {} if is_log_step and logging.log_optimizer_eps_bound_ratios else None
+                {} if is_log_step and logging.log_optm_eps_bound_ratio else None
             )
-        if is_log_step and (logging.log_optimizer_step_norms or logging.log_angular_lr):
+        if is_log_step and (
+            logging.log_optm_step_norms or logging.log_optm_rotation_angle
+        ):
             self._param_snapshot = metric_utils.snapshot_params(model)
         else:
             self._param_snapshot = None
@@ -199,23 +201,23 @@ class MetricsCollector:
         self._optimizer_step_norms.clear()
         self._optimizer_eps_bound_ratios.clear()
         self._effective_lr.clear()
-        self._angular_lr.clear()
+        self._rotation_angle.clear()
 
         log_step = not step_skipped and (step + 1) % logging.log_every == 0
         if not log_step:
             return
-        if logging.log_optimizer_step_norms and snapshot is not None:
+        if logging.log_optm_step_norms and snapshot is not None:
             step_norms = metric_utils.compute_optimizer_state_norms(optimizer)
             param_step_norm = metric_utils.compute_param_step_norm(model, snapshot)
             step_norms["param_step_norm"] = param_step_norm
             self._optimizer_step_norms = step_norms
-        if logging.log_optimizer_eps_bound_ratios:
+        if logging.log_optm_eps_bound_ratio:
             eps_bound_ratios = metric_utils.compute_eps_bound_ratios(optimizer)
             self._optimizer_eps_bound_ratios = eps_bound_ratios
-        if logging.log_effective_lr:
+        if logging.log_optm_eff_lr:
             self._effective_lr = metric_utils.compute_effective_lr(optimizer)
-        if logging.log_angular_lr and snapshot is not None:
-            self._angular_lr = metric_utils.compute_angular_lr(model, snapshot)
+        if logging.log_optm_rotation_angle and snapshot is not None:
+            self._rotation_angle = metric_utils.compute_rotation_angle(model, snapshot)
 
     def log_train(
         self,
@@ -245,13 +247,13 @@ class MetricsCollector:
             "train/loss": loss,
             "train/flops": self._flops_per_token * self.total_tokens,
             "train/total_tokens": self.total_tokens,
-            # lr
-            "lr/scheduled": lr,
-            # optim
-            "optim/grad_clip_ratio": self._grad_clip_steps
+            # optm-update
+            "optm-update/lr": lr,
+            # optm
+            "optm/grad_clip_ratio": self._grad_clip_steps
             / max(self._steps_since_log, 1),
-            "optim/loss_scale": self._loss_scale,
-            "optim/skipped_steps": self._skipped_steps,
+            "optm/loss_scale": self._loss_scale,
+            "optm/skipped_steps": self._skipped_steps,
             # perf
             "perf/tokens_per_sec": tokens_per_sec,
             "perf/step_time_ms": step_time_ms,
@@ -289,15 +291,13 @@ class MetricsCollector:
             d["perf/gpu_mem_reserved_gb"] = torch.cuda.memory_reserved() / 1e9
 
         for name, value in self._optimizer_step_norms.items():
-            d[f"optim/{name}"] = value
+            d[f"optm/{name}"] = value
         for name, value in self._optimizer_eps_bound_ratios.items():
-            d[f"optim/{name}"] = value
-        if self._effective_lr:
-            for name, value in self._effective_lr.items():
-                d[f"lr/{name}"] = value
-        if self._angular_lr:
-            for name, value in self._angular_lr.items():
-                d[f"lr/angular_lr/{name}"] = value
+            d[f"optm/{name}"] = value
+        for name, value in self._effective_lr.items():
+            d[f"optm-update/{name}"] = value
+        for name, value in self._rotation_angle.items():
+            d[f"optm-update/rotation_angle/{name}"] = value
 
         # Per-layer gradient norms (grads still live: zero_grad runs next step)
         if self.config.logging.log_grad_norms:

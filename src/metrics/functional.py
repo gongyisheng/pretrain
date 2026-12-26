@@ -378,10 +378,10 @@ def compute_effective_lr(optimizer: CompositeOptimizer) -> dict[str, float]:
 
 
 @torch.no_grad()
-def compute_angular_lr(
+def compute_rotation_angle(
     model: torch.nn.Module, snapshot: list[torch.Tensor]
 ) -> dict[str, float]:
-    """Return each weight's directional chord, taking the median over valid experts."""
+    """Return rotation angles in radians, taking the median over valid experts."""
     names = []
     chords = []
     trainable = (
@@ -403,9 +403,9 @@ def compute_angular_lr(
         return {}
     values = torch.stack(chords).tolist()
     return {
-        name: value
-        for name, value in zip(names, values, strict=True)
-        if not math.isnan(value)
+        name: 2 * math.asin(min(chord / 2, 1.0))
+        for name, chord in zip(names, values, strict=True)
+        if not math.isnan(chord)
     }
 
 
