@@ -14,7 +14,7 @@ Sharing one second moment per query and key head may reduce optimizer memory wit
 
 Each projection stores one second moment per head when its flag is true and one per output row otherwise. Qwen3 51M has eight layers, each with eight query heads, four key heads, and four value heads. Each head spans 64 rows.
 
-All three runs use AdamW-mini for both matrix and fallback parameters, with weight decay `0.05` on eligible weights, betas `(0.9, 0.99)`, and epsilon `1e-8`. Hidden weights use Kaiming normal initialization. The tied embedding uses a normal distribution with standard deviation `0.02`.
+AdamW-mini updates hidden attention and MLP matrices. AdamW handles fallback parameters, including the tied embedding and output weight. Both optimizers use weight decay `0.05` on eligible weights, betas `(0.9, 0.99)`, and epsilon `1e-8`. All three runs initialize linear and embedding weights from a normal distribution with fixed standard deviation `0.02`.
 
 Training uses OpenWebText with custom 50K BPE, a 1% validation split, seed 42, bf16, sequence length 1024, batch size 16, and 16 gradient accumulation steps. The 50,000-step schedule uses 1,500 warmup steps and cosine decay to `1e-5`. Each run evaluates 100 batches every 100 steps and saves a checkpoint every 5,000 steps.
 
