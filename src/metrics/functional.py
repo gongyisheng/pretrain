@@ -250,7 +250,7 @@ def _adam_rms(group: dict, state: dict) -> torch.Tensor:
 
 
 @torch.no_grad()
-def compute_eps_bound_ratios(optimizer: CompositeOptimizer) -> dict[str, float]:
+def compute_eps_bound_ratio(optimizer: CompositeOptimizer) -> dict[str, float]:
     """Fraction of positive denominators strictly below epsilon, before clamping."""
     keys = []
     counts = []
