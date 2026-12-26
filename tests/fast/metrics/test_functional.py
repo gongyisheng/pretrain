@@ -489,22 +489,22 @@ def test_compute_effective_lr_adam_head_layout(matrix_cls):
         fallback_kwargs=options,
     )
     weight.grad = torch.tensor([1.0, 1.0, 3.0, 0.5, 0.5, 7.0]).view_as(weight)
-    norm.grad = torch.tensor([0.0, 0.0, 0.0, 1.5])
+    norm.grad = torch.tensor([0.0, 0.5, 1.0, 3.0])
     optimizer.step()
     weight_squared_rate = 2 / 4 + 1 / 16 + 2 / 2.25 + 1 / 64
-    norm_rate = 1 / 1.75
+    norm_squared_rate = 1 + 1 / 2.25 + 1 / 4 + 1 / 16
     assert metric_utils.compute_effective_lr(optimizer) == pytest.approx(
         {
             "eff_lr/kv": math.sqrt(weight_squared_rate / 6),
-            "eff_lr/norm.weight": norm_rate,
-            "eff_lr_adam": math.sqrt((weight_squared_rate + 4 * norm_rate**2) / 10),
+            "eff_lr/norm.weight": math.sqrt(norm_squared_rate / 4),
+            "eff_lr_adam": math.sqrt((weight_squared_rate + norm_squared_rate) / 10),
         }
     )
     weight_hits, weight_eligible = (2, 6) if matrix_cls == "adamw" else (1, 4)
     assert metric_utils.compute_eps_bound_ratio(optimizer) == {
-        "adam_eps_bound_ratio": (weight_hits + 1) / (weight_eligible + 1),
+        "adam_eps_bound_ratio": (weight_hits + 1) / (weight_eligible + 3),
         "adam_eps_bound_ratio/kv": weight_hits / weight_eligible,
-        "adam_eps_bound_ratio/norm.weight": 1.0,
+        "adam_eps_bound_ratio/norm.weight": 1 / 3,
     }
 
 
