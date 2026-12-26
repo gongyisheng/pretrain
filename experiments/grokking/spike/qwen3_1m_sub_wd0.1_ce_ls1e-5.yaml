@@ -71,4 +71,4 @@ logging:
   wandb_project: pretrain-grokking
   wandb_run_name: grokking-qwen3-1m-sub-wd0.1-ce-ls1e-5
   log_every: 10
-  log_optimizer_step_norms: true
+  log_optm_step_norms: true

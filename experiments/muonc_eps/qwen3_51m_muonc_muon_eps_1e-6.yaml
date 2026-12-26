@@ -74,4 +74,4 @@ logging:
   wandb_project: pretrain-muonc-eps
   wandb_run_name: qwen3-51m-muonc-muon-eps-1e-6
   log_every: 10
-  log_optimizer_eps_bound_ratios: true
+  log_optm_eps_bound_ratio: true

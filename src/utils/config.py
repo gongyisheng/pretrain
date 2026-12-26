@@ -724,11 +724,11 @@ class LoggingConfig:
     log_weight_norms: bool = True
     log_activation_norms: bool = True
     log_weight_svd_metrics: bool = True
-    log_optimizer_step_norms: bool = True
-    log_optimizer_eps_bound_ratios: bool = False
+    log_optm_step_norms: bool = True
+    log_optm_eps_bound_ratio: bool = False
     log_quant_metrics: bool = True
-    log_effective_lr: bool = True
-    log_rotation_angle: bool = True
+    log_optm_eff_lr: bool = True
+    log_optm_rotation_angle: bool = True
 
 
 @dataclass

@@ -117,7 +117,7 @@ def test_log_train_assembles_and_dispatches_on_cadence():
     assert d is not None
     assert d["train/loss"] == 2.0
     assert d["grad/norm/total"] == 0.5
-    assert d["lr/scheduled"] == pytest.approx(3e-4)  # read from optimizer
+    assert d["optm-update/lr"] == pytest.approx(3e-4)  # read from optimizer
     assert not any("eps_bound_ratio" in key for key in d)
     assert "weight/srank/weight" in d and "weight/pr/weight" in d
     assert "perf/tokens_per_sec" in d and "perf/step_time_ms" in d
@@ -145,7 +145,7 @@ def test_grad_clip_ratio_reflects_window():
     _do_step(tracker, model, opt, scaler, step=0, grad_norm=99.0)  # > grad_clip (1.0)
     _do_step(tracker, model, opt, scaler, step=1, grad_norm=0.1)  # within clip
     d = tracker.log_train(step=2, model=model, optimizer=opt)
-    assert d["optim/grad_clip_ratio"] == pytest.approx(0.5)  # 1 of 2 steps clipped
+    assert d["optm/grad_clip_ratio"] == pytest.approx(0.5)  # 1 of 2 steps clipped
 
 
 # ---------------------------------------------------------------------------
@@ -210,20 +210,20 @@ def test_tokens_per_step_from_config_and_total_accumulates():
 
 
 def test_step_norms_present_on_log_step():
-    tracker, _ = _tracker(_cfg(log_every=2, log_optimizer_step_norms=True))
+    tracker, _ = _tracker(_cfg(log_every=2, log_optm_step_norms=True))
     model, opt, scaler = _linear_setup()
     tracker.train_begin()
     # step 1 -> (1+1)%2==0, so snapshot fires and on_train_step computes the norms
     _do_step(tracker, model, opt, scaler, step=1)
     d = tracker.log_train(step=2, model=model, optimizer=opt)
-    assert "optim/param_step_norm" in d
-    assert "optim/adam_momentum_norm" in d
-    assert "optim/adam_variance_norm" in d
+    assert "optm/param_step_norm" in d
+    assert "optm/adam_momentum_norm" in d
+    assert "optm/adam_variance_norm" in d
 
 
 def test_step_norms_gated_off_non_log_steps():
     """snapshot_pre_step takes a param snapshot only on the pre-log step."""
-    tracker, _ = _tracker(_cfg(log_every=10, log_optimizer_step_norms=True))
+    tracker, _ = _tracker(_cfg(log_every=10, log_optm_step_norms=True))
     model, opt, scaler = _linear_setup()
     tracker.train_begin()
     for s in range(9):  # steps 0..8: (s+1)%10 != 0
@@ -234,15 +234,15 @@ def test_step_norms_gated_off_non_log_steps():
 
 
 def test_step_norms_absent_when_disabled():
-    tracker, _ = _tracker(_cfg(log_every=1, log_optimizer_step_norms=False))
+    tracker, _ = _tracker(_cfg(log_every=1, log_optm_step_norms=False))
     model, opt, scaler = _linear_setup()
     tracker.train_begin()
     _do_step(tracker, model, opt, scaler, step=0)
     assert tracker._param_snapshot is None
     d = tracker.log_train(step=1, model=model, optimizer=opt)
-    assert "optim/param_step_norm" not in d
-    assert "optim/adam_momentum_norm" not in d
-    assert "optim/adam_variance_norm" not in d
+    assert "optm/param_step_norm" not in d
+    assert "optm/adam_momentum_norm" not in d
+    assert "optm/adam_variance_norm" not in d
 
 
 @pytest.mark.parametrize("matrix_cls", ["adamh", "muonh"])
@@ -250,9 +250,9 @@ def test_metrics_collector_log_train_eps_bound_ratios(matrix_cls):
     tracker, cfg = _tracker(
         _cfg(
             log_every=2,
-            log_optimizer_step_norms=False,
-            log_optimizer_eps_bound_ratios=True,
-            log_effective_lr=False,
+            log_optm_step_norms=False,
+            log_optm_eps_bound_ratio=True,
+            log_optm_eff_lr=False,
         )
     )
     model = torch.nn.Module()
@@ -284,43 +284,43 @@ def test_metrics_collector_log_train_eps_bound_ratios(matrix_cls):
     metrics = tracker.log_train(2, model, optimizer)
     # Clamp the first direction norm and the second and third unprojected norms.
     expected = {
-        "optim/adam_eps_bound_ratio/bias": 0.5,
-        "optim/hyperball_direction_eps_bound_ratio": 1 / 3,
-        "optim/hyperball_direction_eps_bound_ratio/experts": 1 / 3,
-        "optim/hyperball_projection_eps_bound_ratio": 2 / 3,
-        "optim/hyperball_projection_eps_bound_ratio/experts": 2 / 3,
+        "optm/adam_eps_bound_ratio/bias": 0.5,
+        "optm/hyperball_direction_eps_bound_ratio": 1 / 3,
+        "optm/hyperball_direction_eps_bound_ratio/experts": 1 / 3,
+        "optm/hyperball_projection_eps_bound_ratio": 2 / 3,
+        "optm/hyperball_projection_eps_bound_ratio/experts": 2 / 3,
     }
     if matrix_cls == "adamh":
-        expected["optim/adam_eps_bound_ratio/experts"] = 1 / 3
-        expected["optim/adam_eps_bound_ratio"] = 3 / 7
+        expected["optm/adam_eps_bound_ratio/experts"] = 1 / 3
+        expected["optm/adam_eps_bound_ratio"] = 3 / 7
     else:
-        expected["optim/adam_eps_bound_ratio"] = 0.5
-        expected["optim/muon_eps_bound_ratio"] = 2 / 3
-        expected["optim/muon_eps_bound_ratio/experts"] = 2 / 3
+        expected["optm/adam_eps_bound_ratio"] = 0.5
+        expected["optm/muon_eps_bound_ratio"] = 2 / 3
+        expected["optm/muon_eps_bound_ratio/experts"] = 2 / 3
     ratios = {k: v for k, v in metrics.items() if "eps_bound_ratio" in k}
     assert ratios == expected
     assert list(ratios) == sorted(ratios, key=lambda name: "eps_bound_ratio/" in name)
-    assert "optim/param_step_norm" not in metrics
-    assert "optim/adam_momentum_norm" not in metrics
+    assert "optm/param_step_norm" not in metrics
+    assert "optm/adam_momentum_norm" not in metrics
 
-    cfg.logging.log_optimizer_step_norms = True
-    cfg.logging.log_optimizer_eps_bound_ratios = False
+    cfg.logging.log_optm_step_norms = True
+    cfg.logging.log_optm_eps_bound_ratio = False
     _do_step(tracker, model, optimizer, scaler, step=3)
     metrics = tracker.log_train(4, model, optimizer)
-    assert "optim/param_step_norm" in metrics
-    assert "optim/adam_momentum_norm" in metrics
+    assert "optm/param_step_norm" in metrics
+    assert "optm/adam_momentum_norm" in metrics
     assert not any("eps_bound_ratio" in k for k in metrics)
 
 
-@pytest.mark.parametrize("log_effective_lr", [True, False])
-@pytest.mark.parametrize("log_rotation_angle", [True, False])
-def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_rotation_angle):
+@pytest.mark.parametrize("effective_lr", [True, False])
+@pytest.mark.parametrize("rotation_angle", [True, False])
+def test_metrics_collector_log_train_effective_lr(effective_lr, rotation_angle):
     tracker, _ = _tracker(
         _cfg(
             log_every=2,
-            log_optimizer_eps_bound_ratios=True,
-            log_effective_lr=log_effective_lr,
-            log_rotation_angle=log_rotation_angle,
+            log_optm_eps_bound_ratio=True,
+            log_optm_eff_lr=effective_lr,
+            log_optm_rotation_angle=rotation_angle,
         )
     )
     weight = torch.nn.Parameter(torch.ones(1, 1))
@@ -347,43 +347,49 @@ def test_metrics_collector_log_train_effective_lr(log_effective_lr, log_rotation
         tracker.log_train(step + 1, model, optimizer)
         scheduler.step()
 
-    assert [step for step, _ in tracker.logger.logs] == [2, 4]
+    (applied_step, applied), (skipped_step, skipped) = tracker.logger.logs
+    assert (applied_step, skipped_step) == (2, 4)
+    assert applied["optm/loss_scale"] == 4.0
+    assert applied["optm/skipped_steps"] == 0
+    assert skipped["optm/loss_scale"] == 2.0
+    assert skipped["optm/skipped_steps"] == 1
     for key in (
-        "optim/param_step_norm",
-        "optim/adam_momentum_norm",
-        "optim/adam_variance_norm",
+        "optm/param_step_norm",
+        "optm/adam_momentum_norm",
+        "optm/adam_variance_norm",
     ):
-        assert key in tracker.logger.logs[0][1]
-        assert key not in tracker.logger.logs[1][1]
-    assert tracker.logger.logs[0][1]["optim/adam_eps_bound_ratio"] == 0.0
-    assert "optim/adam_eps_bound_ratio" not in tracker.logger.logs[1][1]
+        assert key in applied
+        assert key not in skipped
+    assert applied["optm/adam_eps_bound_ratio"] == 0.0
+    assert "optm/adam_eps_bound_ratio" not in skipped
     # Step 2 applied lr=1/8, with sqrt(v_hat)=1.5. AMP skipped step 4.
-    if log_effective_lr:
-        assert tracker.logger.logs[0][1]["lr/eff_lr/adam/group_0/param_0"] == 0.0625
-        assert tracker.logger.logs[0][1]["lr/eff_lr_adam"] == 0.0625
-    else:
-        assert "lr/eff_lr/adam/group_0/param_0" not in tracker.logger.logs[0][1]
-        assert "lr/eff_lr_adam" not in tracker.logger.logs[0][1]
-    assert "lr/eff_lr_adam" not in tracker.logger.logs[1][1]
-    assert not any(key.startswith("lr/eff_lr/") for key in tracker.logger.logs[1][1])
-    if log_rotation_angle:
-        assert tracker.logger.logs[0][1]["weight/rotation_angle/0"] == 0.0
-    else:
-        assert "weight/rotation_angle/0" not in tracker.logger.logs[0][1]
-    assert not any(
-        key.startswith("weight/rotation_angle") for key in tracker.logger.logs[1][1]
-    )
+    expected = {"optm-update/lr": 1 / 8}
+    if effective_lr:
+        expected["optm-update/eff_lr/adam/group_0/param_0"] = 0.0625
+        expected["optm-update/eff_lr_adam"] = 0.0625
+    if rotation_angle:
+        expected["optm-update/rotation_angle/0"] = 0.0
+    updates = {
+        key: value for key, value in applied.items() if key.startswith("optm-update/")
+    }
+    assert updates == expected
+    skipped_updates = {
+        key: value for key, value in skipped.items() if key.startswith("optm-update/")
+    }
+    assert skipped_updates == {"optm-update/lr": 3 / 8}
 
 
 @pytest.mark.parametrize("step_norms", [True, False])
 @pytest.mark.parametrize("rotation_angle", [True, False])
 def test_metrics_collector_log_train_rotation_angle(step_norms, rotation_angle):
-    cfg = _cfg(log_every=1, log_optimizer_step_norms=step_norms)
+    cfg = _cfg(
+        log_every=1,
+        log_optm_step_norms=step_norms,
+        log_optm_rotation_angle=rotation_angle,
+    )
     cfg.optimizer.lr = 3.0
     for role in cfg.optimizer.optimizer_kwargs.values():
         role["optimizer_kwargs"]["weight_decay"] = 0.0
-    assert cfg.logging.log_rotation_angle is True
-    cfg.logging.log_rotation_angle = rotation_angle
     tracker, _ = _tracker(cfg)
     model = torch.nn.Module()
     model.register_parameter("matrix", torch.nn.Parameter(torch.tensor([[3.0, 4.0]])))
@@ -409,20 +415,20 @@ def test_metrics_collector_log_train_rotation_angle(step_norms, rotation_angle):
     tracker.on_train_step(0, 1.0, 0.0, model, optimizer, scaler)
     metrics = tracker.log_train(step=1, model=model, optimizer=optimizer)
 
+    expected = {}
     if step_norms:
-        assert metrics["optim/param_step_norm"] == pytest.approx(3.0)
-    else:
-        assert "optim/param_step_norm" not in metrics
-    expected = {
-        "weight/rotation_angle/matrix": math.acos(0.8),
-        "weight/rotation_angle/grad_free": 0.0,
-        "weight/rotation_angle/router": 0.0,
-        "weight/rotation_angle/ln_matrix": 0.0,
+        expected["optm/param_step_norm"] = 3.0
+    if rotation_angle:
+        expected["optm-update/rotation_angle/matrix"] = math.acos(0.8)
+        for name in ("grad_free", "router", "ln_matrix"):
+            expected[f"optm-update/rotation_angle/{name}"] = 0.0
+    actual = {
+        key: value
+        for key, value in metrics.items()
+        if key == "optm/param_step_norm"
+        or key.startswith("optm-update/rotation_angle/")
     }
-    rotation_metrics = {
-        k: v for k, v in metrics.items() if k.startswith("weight/rotation_angle")
-    }
-    assert rotation_metrics == pytest.approx(expected if rotation_angle else {})
+    assert actual == pytest.approx(expected)
 
 
 def test_non_finite_loss_not_guarded_here():

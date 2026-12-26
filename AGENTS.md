@@ -34,6 +34,8 @@ uv run pytest tests/e2e -n 0
 
 Test only public APIs. Group related cases and assertions in one test. When inputs are tightly coupled and only specific combinations make sense, use a `for` loop inside the test. Reserve `pytest.mark.parametrize` for independent inputs.
 
+When a config or metric key is renamed or retired, test the current behavior. Skip negative tests that only check for the absence of legacy keys.
+
 Name general and error tests `test_<api>` and `test_<api>_raise_error`. Name class/property variants `test_<class>_<api>_<property>` and `test_<class>_<api>_<property>_raise_error`. Use `test_<api>_precision` for oracle checks.
 
 For kernel tests, put numerical precision and oracle tests in each backend's test module. Put validation and shape tests in the matching ops test module, and exercise them only through the ops API.
