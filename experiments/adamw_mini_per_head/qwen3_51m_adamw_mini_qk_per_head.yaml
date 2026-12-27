@@ -23,7 +23,7 @@ model:
   pos_emb_kwargs:
     rope_theta: 10000.0
   dropout_embd: 0.0
-  init_method: fixed
+  init_method: xavier
   init_std: 0.02
   init_distribution: normal
 
@@ -59,7 +59,7 @@ optimizer:
     matrix:
       optimizer_cls: adamw-mini
       optimizer_kwargs:
-        weight_decay: 0.05
+        weight_decay: 0.1
         betas:
         - 0.9
         - 0.99
