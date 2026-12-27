@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 for seed in 3569 3927 7361; do
-    for method in kaiming xavier fixed_std_0.02; do
+    for method in kaiming xavier lecun fixed_std_0.02; do
         stem="qwen3_51m_adamw_seed_${seed}_${method}"
         uv run python scripts/train.py --config "experiments/adamw_init_method/${stem}.yaml" "$@"
     done
