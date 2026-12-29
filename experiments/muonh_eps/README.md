@@ -14,7 +14,7 @@ Each sweep varies one epsilon (ε). The Muon and Hyperball sweeps test `1e-3` an
 | Hyperball | `qwen3_51m_muonh_hyperball_eps_<ε>.yaml` | `1e-8` | ε | `1e-8` | 50.93M |
 | AdamW fallback | `qwen3_51m_muonh_adam_eps_<ε>.yaml` | `1e-6` | `1e-6` | ε | 50.93M |
 
-All runs use AdamW betas `(0.9, 0.999)` and weight decay `0.05`. MuonH uses Nesterov momentum `0.99` and zero weight decay.
+All runs use AdamW fallback betas `(0.9, 0.99)` and weight decay `0.05`. MuonH uses Nesterov momentum `0.99` and zero weight decay.
 
 Each run trains Qwen3 51M on OpenWebText for 50,000 steps with seed 42, bf16, sequence length 1024, batch size 16 and 16 gradient accumulation steps. The learning rate warms up to `5e-3` over 1,500 steps, then follows a cosine decay to `1e-5`.
 
@@ -43,7 +43,7 @@ Each launcher runs its configs in the order listed above and forwards CLI overri
 
 ## Notes
 
-Compare validation loss and bits per byte (BPB) at equal token counts. Use the [original MuonH baseline](../muonh_b1_b2/qwen3_51m_muonh_b1_0.9_b2_0.999.yaml) for the Muon and Hyperball sweeps and the [AdamW `1e-8` run](qwen3_51m_muonh_adam_eps_1e-8.yaml) for the AdamW sweep.
+Compare validation loss and bits per byte (BPB) at equal token counts. Use the [MuonH baseline with AdamW β₂ = 0.99](../muonh_b1_b2/qwen3_51m_muonh_b1_0.9_b2_0.99.yaml) for the Muon and Hyperball sweeps and the [AdamW `1e-8` run](qwen3_51m_muonh_adam_eps_1e-8.yaml) for the AdamW sweep.
 
 Each metric below reports the fraction of positive values below the corresponding epsilon.
 
