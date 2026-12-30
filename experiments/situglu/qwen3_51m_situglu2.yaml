@@ -45,20 +45,20 @@ training:
 
 optimizer:
   optimizer_cls: composite
-  lr: 1e-2
+  lr: 5e-3
   lr_scheduler_cls: cosine_decay
   lr_scheduler_kwargs:
     warmup_steps: 1500
     min_lr: 1e-5
   optimizer_kwargs:
     matrix:
-      optimizer_cls: adamw
+      optimizer_cls: muonh
       optimizer_kwargs:
-        weight_decay: 0.05
-        betas:
-        - 0.9
-        - 0.99
-        adam_eps: 1e-8
+        weight_decay: 0.0
+        momentum: 0.99
+        nesterov: true
+        muon_eps: 1e-6
+        hyperball_eps: 1e-6
     fallback:
       optimizer_cls: adamw
       optimizer_kwargs:

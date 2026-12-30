@@ -17,7 +17,7 @@ All four runs use seed 42, 8 layers, model width 512 and MLP width 1536. Each la
 
 Each run trains on OpenWebText in bf16 for 50,000 steps. A batch of 16 sequences of length 1024 with 16 gradient accumulation steps gives 262,144 tokens per step. Validation covers 100 batches every 100 steps. Checkpoints are saved every 5,000 steps.
 
-Both `matrix` and `fallback` use AdamW with weight decay `0.05`, betas `(0.9, 0.99)` and epsilon `1e-8`. The cosine schedule uses 1,500 warmup steps, peak LR `1e-2` and minimum LR `1e-5`.
+MuonH updates hidden matrices with zero weight decay, Nesterov momentum `0.99` and both `muon_eps` and `hyperball_eps` set to `1e-6`. The AdamW fallback uses weight decay `0.05`, betas `(0.9, 0.99)` and epsilon `1e-8`. The learning rate warms up to `5e-3` over 1,500 steps, then follows a cosine decay to `1e-5`.
 
 ## Run
 
