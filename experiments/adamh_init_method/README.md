@@ -6,7 +6,7 @@ Initialization scale and fan scaling affect early training stability and validat
 
 ## Setup
 
-The nine cases use the same methods and standard deviations as the [AdamW launcher](../adamw_init_method/run.sh).
+The 12 cases include the nine settings from the [AdamW sweep](../adamw_init_method/run.sh) and three larger fixed standard deviations.
 
 | Config stem | Method | `init_std` | Approx. parameters |
 |---|---|---:|---:|
@@ -16,6 +16,9 @@ The nine cases use the same methods and standard deviations as the [AdamW launch
 | `qwen3_51m_adamh_fixed_std_0.01` | Fixed | 0.01 | 50.93M |
 | `qwen3_51m_adamh_fixed_std_0.02` | Fixed | 0.02 | 50.93M |
 | `qwen3_51m_adamh_fixed_std_0.05` | Fixed | 0.05 | 50.93M |
+| `qwen3_51m_adamh_fixed_std_0.1` | Fixed | 0.1 | 50.93M |
+| `qwen3_51m_adamh_fixed_std_0.2` | Fixed | 0.2 | 50.93M |
+| `qwen3_51m_adamh_fixed_std_0.5` | Fixed | 0.5 | 50.93M |
 | `qwen3_51m_adamh_lecun` | LeCun | 0.02 | 50.93M |
 | `qwen3_51m_adamh_xavier` | Xavier | 0.02 | 50.93M |
 | `qwen3_51m_adamh_kaiming` | Kaiming | 0.02 | 50.93M |
@@ -49,6 +52,9 @@ The launcher runs configurations sequentially and forwards CLI overrides to ever
 | Fixed | 0.01 | — | Pending |
 | Fixed (control) | 0.02 | — | Pending |
 | Fixed | 0.05 | — | Pending |
+| Fixed | 0.1 | — | Pending |
+| Fixed | 0.2 | — | Pending |
+| Fixed | 0.5 | — | Pending |
 | LeCun | 0.02 | — | Pending |
 | Xavier | 0.02 | — | Pending |
 | Kaiming | 0.02 | — | Pending |
