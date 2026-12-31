@@ -61,8 +61,8 @@ optimizer:
       optimizer_kwargs:
         weight_decay: 0.1
         betas:
+        - 0.9
         - 0.99
-        - 0.999
         adam_eps: 1e-8
         qk_per_head: true
         v_per_head: false
