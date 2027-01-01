@@ -1,6 +1,6 @@
 #!/bin/bash
 # Compare SwiGLU and SiTU-GLU with and without squaring the gate activation.
-# Usage: nohup bash experiments/situglu/run.sh > logs/situglu.log 2>&1 &
+# Usage: nohup bash experiments/situglu/run_coarse.sh > logs/situglu_coarse.log 2>&1 &
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
