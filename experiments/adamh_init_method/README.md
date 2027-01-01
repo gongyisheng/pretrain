@@ -2,11 +2,11 @@
 
 ## Hypothesis
 
-Initialization scale and fan scaling affect early training stability and validation loss for Qwen3 51M with AdamH. Fixed standard deviation 0.02 is the control.
+Initialization scale and fan scaling affect early training stability and validation loss for Qwen3 51M with AdamH. The original sweep uses a fixed standard deviation of 0.02 as the control.
 
 ## Setup
 
-The 12 cases include the nine settings from the [AdamW sweep](../adamw_init_method/run.sh) and three larger fixed standard deviations.
+The [original sweep](run.sh) uses seed 42 for the nine settings from the [AdamW sweep](../adamw_init_method/run.sh) and three larger fixed standard deviations.
 
 | Config stem | Method | `init_std` | Approx. parameters |
 |---|---|---:|---:|
@@ -27,22 +27,39 @@ All cases use normal initialization. Fixed applies `init_std` to attention and M
 
 AdamH uses betas `(0.95, 0.99)`, preserves each hidden matrix's initial Frobenius norm, and applies zero weight decay to it. The tied embedding and LM head use AdamW with betas `(0.9, 0.999)` and weight decay 0.05. Both optimizers use Adam epsilon `1e-8`.
 
-Runs use OpenWebText with the custom 50K BPE tokenizer and a 1% validation split. Each uses seed 42, sequence length 1024, batch size 16 with 16 accumulation steps, bf16, and gradient clipping at 1.0. The 50,000-step cosine schedule uses peak learning rate `1e-2`, minimum `1e-5`, and 1,500 warmup steps. Evaluation runs every 100 steps for 100 batches. Checkpoints are saved every 5,000 steps.
+Runs use OpenWebText with the custom 50K BPE tokenizer and a 1% validation split. Each uses sequence length 1024, batch size 16 with 16 accumulation steps, bf16, and gradient clipping at 1.0. The 50,000-step cosine schedule uses peak learning rate `1e-2`, minimum `1e-5`, and 1,500 warmup steps. Evaluation runs every 100 steps for 100 batches. Checkpoints are saved every 5,000 steps.
+
+### Seed sweep
+
+The [seed sweep](run_seed.sh) tests whether the validation loss ranking of four methods holds across the same three seeds as the [AdamW seed sweep](../adamw_init_method/run_seed.sh). It runs the four configurations from left to right for each seed, for 12 additional runs.
+
+| Seed | Kaiming | Xavier | LeCun | Fixed 0.05 |
+|---:|---|---|---|---|
+| 3569 | [Kaiming](qwen3_51m_adamh_seed_3569_kaiming.yaml) | [Xavier](qwen3_51m_adamh_seed_3569_xavier.yaml) | [LeCun](qwen3_51m_adamh_seed_3569_lecun.yaml) | [Fixed 0.05](qwen3_51m_adamh_seed_3569_fixed_std_0.05.yaml) |
+| 3927 | [Kaiming](qwen3_51m_adamh_seed_3927_kaiming.yaml) | [Xavier](qwen3_51m_adamh_seed_3927_xavier.yaml) | [LeCun](qwen3_51m_adamh_seed_3927_lecun.yaml) | [Fixed 0.05](qwen3_51m_adamh_seed_3927_fixed_std_0.05.yaml) |
+| 7361 | [Kaiming](qwen3_51m_adamh_seed_7361_kaiming.yaml) | [Xavier](qwen3_51m_adamh_seed_7361_xavier.yaml) | [LeCun](qwen3_51m_adamh_seed_7361_lecun.yaml) | [Fixed 0.05](qwen3_51m_adamh_seed_7361_fixed_std_0.05.yaml) |
 
 ## Run
 
-Identify a free GPU with `nvidia-smi`, then run the sweep or an individual configuration from the repository root.
+Identify a free GPU with `nvidia-smi`, then run either sweep or an individual configuration from the repository root.
 
 ```bash
+# Original sweep at seed 42
 CUDA_VISIBLE_DEVICES=0 bash experiments/adamh_init_method/run.sh
 
+# Three seeds with four methods each
+CUDA_VISIBLE_DEVICES=0 bash experiments/adamh_init_method/run_seed.sh
+
+# Original control
 CUDA_VISIBLE_DEVICES=0 uv run python scripts/train.py \
   --config experiments/adamh_init_method/qwen3_51m_adamh_fixed_std_0.02.yaml
 ```
 
-The launcher runs configurations sequentially and forwards CLI overrides to every run. Checkpoints go under `checkpoints/adamh_init_method/<config-stem>/`. The W&B project is `pretrain-adamh-init-method`, and each run uses its config stem as its name.
+Both launchers run configurations sequentially and forward CLI overrides to every run. Checkpoints go under `checkpoints/adamh_init_method/<config-stem>/`. The W&B project is `pretrain-adamh-init-method`, and each run uses its config stem as its name.
 
 ## Results
+
+### Original sweep at seed 42
 
 | Method | `init_std` | Final validation loss | Status |
 |---|---:|---:|---|
@@ -58,6 +75,17 @@ The launcher runs configurations sequentially and forwards CLI overrides to ever
 | LeCun | 0.02 | — | Pending |
 | Xavier | 0.02 | — | Pending |
 | Kaiming | 0.02 | — | Pending |
+
+### Seed sweep
+
+Validation loss at step 50,000, with the mean and sample standard deviation across the three seeds.
+
+| Method | Seed 3569 | Seed 3927 | Seed 7361 | Mean ± SD |
+|---|---:|---:|---:|---:|
+| Kaiming | — | — | — | — |
+| Xavier | — | — | — | — |
+| LeCun | — | — | — | — |
+| Fixed 0.05 | — | — | — | — |
 
 ## Notes
 
